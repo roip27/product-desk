@@ -262,11 +262,22 @@ const Portal = (() => {
       if (r.status >= 400) throw new Error('PORTAL_ERROR');
     }
   }
-  function editProduct(id, fields, files) {
+  // removeSlots: picture places (1 to 6) to empty. The portal's own delete button for that picture is used.
+  function editProduct(id, fields, files, removeSlots = []) {
     return exclusive(async () => {
       const { page } = await readProductRaw(id);
       const form = [...page.doc.forms].find(f => /edit_product_function/.test(f.getAttribute('action') || ''));
       if (!form) throw new Error('NO_FORM');
+      if (removeSlots.length) {
+        for (const n of removeSlots) {
+          let r;
+          try { r = await Bridge.call('portalCall', { url: `${MGMT}products/view_product_pictures_upload.php`, fn: 'delete_temp_product_picture', args: [`product_picture_${n}`], waitMs: 2000 }); }
+          catch (e) { if (/not-allowed|blocked/.test(e.message)) throw new Error('NEEDS_INSTALL'); throw e; }
+          if (r.result !== 'ok') throw new Error('NO_PIC_DELETE');
+        }
+        const left = await sessionPictures(id);
+        if (left.some(p => removeSlots.includes(p.slot))) throw new Error('NO_PIC_DELETE');
+      }
       if (files?.length) await uploadPictures(page.doc, files);
       const pairs = serialize(form); applyFields(pairs, form, fields);
       await post(page.doc, form, pairs);

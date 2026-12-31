@@ -1,5 +1,5 @@
 'use strict';
-window.PD_WEB_VERSION = '1.3.0';
+window.PD_WEB_VERSION = '1.4.0';
 {
 const $ = id => document.getElementById(id);
 const screens = ['scrHelper', 'scrPhone', 'scrSettings', 'scrHome', 'scrForm'];
@@ -20,7 +20,9 @@ const ERR = {
   NO_DELETE: 'לא מצאתי בפורטל את פעולת המחיקה, והמוצר לא נמחק.',
   STILL_THERE: 'המוצר עדיין קיים בפורטל, המחיקה לא עברה.',
   INDEX_NOT_READY: 'רשימת המק"טים עוד לא מוכנה, ולכן לא יצרתי מוצר חדש.',
-  SESSION_LOST: 'החיבור לפורטל נפל. כדאי לנסות שוב.'
+  SESSION_LOST: 'החיבור לפורטל נפל. כדאי לנסות שוב.',
+  NEEDS_INSTALL: 'מחיקת תמונה צריכה את גרסת התוכנה 1.2 ומעלה. שום דבר לא נשמר.',
+  NO_PIC_DELETE: 'הפורטל לא מחק את התמונה, ולכן לא שמרתי את השינויים.'
 };
 const errText = e => ERR[e?.message] || 'משהו לא הצליח. כדאי לנסות שוב.';
 
@@ -42,14 +44,40 @@ function ask(text) {
 }
 
 // ---------- recent actions (this computer only) ----------
-// Shows the last actions done on this computer. A tap opens that product again.
-function recent(add, sku) {
+// Shows the last actions done on this computer. A tap shows what changed, from what to what.
+function recent(add, sku, changes) {
   let list = []; try { list = JSON.parse(localStorage.getItem('pd-recent')) || []; } catch {}
-  if (add) { list.unshift({ t: add, sku: sku || '', at: Date.now() }); list = list.slice(0, 10); try { localStorage.setItem('pd-recent', JSON.stringify(list)); } catch {} }
+  if (add) { list.unshift({ t: add, sku: sku || '', at: Date.now(), changes: changes || [] }); list = list.slice(0, 20); try { localStorage.setItem('pd-recent', JSON.stringify(list)); } catch {} }
   const fmt = at => { const d = new Date(at), n = new Date(); return d.toDateString() === n.toDateString() ? d.toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric' }) + ' ' + d.toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }); };
-  $('recent').innerHTML = list.length ? list.map((r, i) => `<li data-i="${i}" title="${r.sku ? 'לפתוח את מק&quot;ט ' + esc(r.sku) : ''}"><span>${esc(r.t)}${r.sku ? ` · מק"ט ${esc(r.sku)}` : ''}</span><time>${fmt(r.at)}</time></li>`).join('')
-    : '<li class="empty">כאן יופיעו המוצרים שהוספת, עדכנת, הסתרת או מחקת מהמחשב הזה, עם השעה. לחיצה על שורה פותחת את המוצר.</li>';
-  $('recent').querySelectorAll('li[data-i]').forEach(li => li.onclick = () => { const r = list[+li.dataset.i]; if (!r?.sku) return; show('scrHome'); $('sku').value = r.sku; $('skuForm').requestSubmit(); });
+  $('recent').innerHTML = list.length ? list.slice(0, 10).map((r, i) => `<li data-i="${i}"><span>${esc(r.t)}${r.sku ? ` · מק"ט ${esc(r.sku)}` : ''}</span><time>${fmt(r.at)}</time></li>`).join('')
+    : '<li class="empty">כאן יופיעו המוצרים שהוספת, עדכנת, הסתרת או מחקת מהמחשב הזה, עם השעה. לחיצה על שורה מראה מה השתנה.</li>';
+  $('recent').querySelectorAll('li[data-i]').forEach(li => li.onclick = () => showChanges(list[+li.dataset.i], fmt));
+}
+function showChanges(r, fmt) {
+  if (!r) return;
+  $('chTitle').textContent = r.t; $('chWhen').textContent = `${fmt(r.at)}${r.sku ? ' · מק"ט ' + r.sku : ''}`;
+  const cut = v => { v = String(v ?? '').trim(); return v.length > 160 ? v.slice(0, 160) + '…' : v; };
+  $('chList').innerHTML = (r.changes && r.changes.length) ? r.changes.map(c => `<li><b>${esc(c.label)}</b>${c.from != null && c.from !== '' ? `<s>${esc(cut(c.from))}</s>` : ''}${c.to != null && c.to !== '' ? `<ins>${esc(cut(c.to))}</ins>` : ''}${c.note ? `<div>${esc(c.note)}</div>` : ''}</li>`).join('')
+    : '<li>לפעולה הזאת לא נשמר פירוט. פעולות מעכשיו והלאה יראו בדיוק מה השתנה.</li>';
+  $('chOpen').classList.toggle('off', !r.sku || /נמחק/.test(r.t));
+  $('chOpen').onclick = () => { $('dlgChanges').close(); show('scrHome'); $('sku').value = r.sku; $('skuForm').requestSubmit(); };
+  $('chClose').onclick = () => $('dlgChanges').close();
+  $('dlgChanges').showModal();
+}
+// What changed between the product before and after saving, in plain words.
+function diffProducts(before, after, picNote) {
+  const out = []; const b = before || {}, a = after || {};
+  const yesno = v => v ? 'מוצג באתר' : 'מוסתר מהאתר';
+  const money = v => v && Number(v) > 0 ? v + ' ₪' : 'בלי';
+  if ((b.name || '') !== (a.name || '')) out.push({ label: 'שם', from: b.name, to: a.name });
+  if (Number(b.price || 0) !== Number(a.price || 0)) out.push({ label: 'מחיר', from: money(b.price), to: money(a.price) });
+  if (Number(b.sale || 0) !== Number(a.sale || 0)) out.push({ label: 'מחיר מבצע', from: money(b.sale), to: money(a.sale) });
+  if ((b.category || '') !== (a.category || '')) out.push({ label: 'קטגוריה', from: b.category, to: a.category });
+  if ((b.descText || '') !== (a.descText || '')) out.push({ label: 'תיאור', from: b.descText || 'ריק', to: a.descText || 'ריק' });
+  if (before && !!b.active !== !!a.active) out.push({ label: 'הצגה באתר', from: yesno(b.active), to: yesno(a.active) });
+  const bp = (b.pics || []).length, ap = (a.pics || []).length;
+  if (picNote || bp !== ap) out.push({ label: 'תמונות', from: before ? `${bp} תמונות` : '', to: `${ap} תמונות`, note: picNote || '' });
+  return out;
 }
 
 // ---------- start ----------
@@ -210,7 +238,7 @@ $('btnHide').onclick = async () => {
     if (!info || info.active === p.active) throw new Error('PORTAL_ERROR');
     current = info; renderFound();
     toast(info.active ? 'המוצר מוצג שוב באתר' : 'המוצר הוסתר מהאתר');
-    recent(`${info.name} · ${info.active ? 'הוחזר לאתר' : 'הוסתר'}`, info.sku);
+    recent(`${info.name} · ${info.active ? 'הוחזר לאתר' : 'הוסתר'}`, info.sku, diffProducts(p, info));
   } catch (err) { msg('skuMsg', errText(err), 'err'); }
   finally { busy(false); }
 };
@@ -225,7 +253,7 @@ $('btnDelCancel').onclick = () => $('dlgDel').close();
 $('btnDelHide').onclick = () => { $('dlgDel').close(); if (current?.active) $('btnHide').click(); };
 $('btnDelOk').onclick = async () => {
   $('dlgDel').close(); busy(true, 'מוחק את המוצר…');
-  try { const name = current.name; await Portal.deleteProduct(current.id); $('found').classList.add('off'); msg('skuMsg', `${name} נמחק מהאתר`, 'ok'); recent(`${name} · נמחק`); current = null; }
+  try { const name = current.name; await Portal.deleteProduct(current.id); $('found').classList.add('off'); msg('skuMsg', `${name} נמחק מהאתר`, 'ok'); recent(`${name} · נמחק`, '', [{ label: 'המוצר נמחק מהאתר', to: name }]); current = null; }
   catch (err) { msg('skuMsg', errText(err), 'err'); }
   finally { busy(false); }
 };
@@ -290,12 +318,22 @@ function renderThumbs() {
   const items = [];
   slots.forEach((x, i) => {
     const img = x.preview || x.url; if (!img) return;
-    const label = x.file ? `<span class="new">${x.url ? 'תחליף את התמונה' : 'חדשה'} · ${x.shrunk ? 'הוקטנה ל־' : ''}${Math.round(x.file.size / 1024)}KB</span>` : `<span class="slot">${i === 0 ? 'תמונה ראשית' : 'תמונה ' + (i + 1)}</span>`;
-    items.push(`<div class="thumb"><div class="img" data-s="${i}" title="לחיצה מחליפה את התמונה" style="background-image:url('${img}')">${x.file ? `<button type="button" class="x" data-s="${i}" aria-label="ביטול התמונה החדשה">×</button>` : ''}</div>${label}</div>`);
+    const label = x.file ? `<span class="new">${x.url ? 'תחליף את התמונה' : 'חדשה'} · ${x.shrunk ? 'הוקטנה ל־' : ''}${Math.round(x.file.size / 1024)}KB</span>`
+      : x.remove ? '<span class="del">תימחק בשמירה</span>' : `<span class="slot">${i === 0 ? 'תמונה ראשית' : 'תמונה ' + (i + 1)}</span>`;
+    const btn = x.file ? `<button type="button" class="x" data-s="${i}" data-a="undo" aria-label="ביטול התמונה החדשה">×</button>`
+      : x.remove ? `<button type="button" class="x" data-s="${i}" data-a="keep" aria-label="להשאיר את התמונה">↺</button>`
+      : `<button type="button" class="x rm" data-s="${i}" data-a="rm" aria-label="מחיקת התמונה">🗑</button>`;
+    items.push(`<div class="thumb${x.remove ? ' gone' : ''}"><div class="img" data-s="${i}" title="לחיצה מחליפה את התמונה" style="background-image:url('${img}')">${btn}</div>${label}</div>`);
   });
   if (slots.some(x => !x.url && !x.file)) items.push('<button type="button" class="addpic" id="btnAddPic"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>הוספת תמונות</button>');
   $('thumbs').innerHTML = items.join('');
-  $('thumbs').querySelectorAll('.x').forEach(b => b.onclick = e => { e.stopPropagation(); const x = slots[+b.dataset.s]; x.file = null; x.preview = ''; renderThumbs(); renderPreview(); });
+  $('thumbs').querySelectorAll('.x').forEach(b => b.onclick = async e => {
+    e.stopPropagation(); const i = +b.dataset.s, x = slots[i];
+    if (b.dataset.a === 'undo') { x.file = null; x.preview = ''; }
+    else if (b.dataset.a === 'keep') x.remove = false;
+    else if (await ask(`למחוק את ${i === 0 ? 'התמונה הראשית' : 'תמונה ' + (i + 1)}? היא תימחק מהאתר כשתשמרו.`)) x.remove = true;
+    renderThumbs(); renderPreview();
+  });
   $('thumbs').querySelectorAll('.img').forEach(d => d.onclick = () => { replaceSlot = +d.dataset.s + 1; $('files').multiple = false; $('files').click(); });
   const add = $('btnAddPic'); if (add) add.onclick = () => { replaceSlot = 0; $('files').multiple = true; $('files').click(); };
 }
@@ -312,8 +350,10 @@ $('files').onchange = async () => {
   replaceSlot = 0; busy(false); renderThumbs(); renderPreview();
 };
 const uploadsList = () => slots.map((x, i) => x.file ? { slot: i + 1, file: x.file } : null).filter(Boolean);
+const removeList = () => slots.map((x, i) => x.remove && x.url && !x.file ? i + 1 : 0).filter(Boolean);
+function picNote() { const r = removeList(), u = uploadsList(); const parts = []; const nm = n => n === 1 ? 'הראשית' : n; if (r.length) parts.push('נמחקו: ' + r.map(nm).join(', ')); const rep = u.filter(x => slots[x.slot - 1].url).map(x => x.slot), add = u.filter(x => !slots[x.slot - 1].url).map(x => x.slot); if (rep.length) parts.push('הוחלפו: ' + rep.map(nm).join(', ')); if (add.length) parts.push('נוספו: ' + add.map(nm).join(', ')); return parts.join(' · '); }
 function renderPreview() {
-  const pic = slots[0]?.preview || slots[0]?.url || slots.find(x => x.preview || x.url)?.preview || slots.find(x => x.url)?.url || '';
+  const vis = slots.filter(x => x.preview || (x.url && !x.remove)); const pic = vis[0] ? (vis[0].preview || vis[0].url) : '';
   $('pvPic').style.backgroundImage = pic ? `url("${pic}")` : ''; $('pvPic').textContent = pic ? '' : 'התמונה הראשית';
   $('pvName').textContent = $('pName').value.trim() || 'שם המוצר';
   const price = $('pPrice').value.trim(), sale = $('pSale').value.trim();
@@ -341,6 +381,7 @@ function readForm() {
   const desc = $('pDesc').value.trim();
   f.description = mode === 'edit' ? (desc === (current?.descText || '') ? null : desc) : (desc || null);
   if (mode === 'new' && !uploadsList().length) return [null, 'צריך לפחות תמונה אחת'];
+  if (mode === 'edit' && removeList().length && !slots.some(x => x.file || (x.url && !x.remove))) return [null, 'צריך להשאיר לפחות תמונה אחת'];
   return [f, null];
 }
 
@@ -351,6 +392,7 @@ $('btnPublish').onclick = async () => {
   const ok = await ask(mode === 'new' ? `לפרסם את "${f.name}" באתר${f.active ? '' : ' (מוסתר)'}?` : `לשמור את השינויים ב"${f.name}"?`);
   if (!ok) return;
   busy(true, mode === 'new' ? 'מפרסם באתר…' : 'שומר את השינויים…');
+  const before = mode === 'edit' ? { ...current } : null;
   try {
     let info;
     if (mode === 'new') {
@@ -359,11 +401,12 @@ $('btnPublish').onclick = async () => {
       if (Portal.findSku(f.sku)) throw Object.assign(new Error('DUP'), {});
       info = await Portal.createProduct(f, uploadsList());
     } else {
-      info = await Portal.editProduct(current.id, f, uploadsList());
+      info = await Portal.editProduct(current.id, f, uploadsList(), removeList());
     }
     if (!info || info.name !== f.name || Number(info.price) !== Number(f.price)) throw new Error('PORTAL_ERROR');
+    const changes = mode === 'new' ? [{ label: 'מוצר חדש', to: `${info.name} · ${info.price} ₪ · ${info.category}` }, { label: 'תמונות', to: `${info.pics.length} תמונות` }] : diffProducts(before, info, picNote());
     current = info;
-    recent(`${info.name} · ${mode === 'new' ? 'נוסף' : 'עודכן'}`, info.sku);
+    recent(`${info.name} · ${mode === 'new' ? 'נוסף' : 'עודכן'}`, info.sku, changes);
     show('scrHome'); renderFound();
     msg('skuMsg', mode === 'new' ? 'המוצר פורסם באתר' : 'השינויים נשמרו', 'ok');
   } catch (err) {

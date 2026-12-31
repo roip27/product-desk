@@ -79,7 +79,7 @@ const server = http.createServer(async (req, res) => {
     const isNew = u.pathname.includes('new_');
     const id = isNew ? Math.max(...Object.keys(products).map(Number), 0) + 1 : +f.product_id;
     const act = f.product_active === '0' ? 'לא' : 'כן';
-    products[id] = { ...(products[id] || {}), pics: temp.filter(Boolean), name: f.product_name, sku: f.product_part_number, price: f.product_shop_price, sale: f.product_club_price, cat: f.product_category, active: act, desc: f.product_description };
+    products[id] = { ...(products[id] || {}), pics: temp.slice(), name: f.product_name, sku: f.product_part_number, price: f.product_shop_price, sale: f.product_club_price, cat: f.product_category, active: act, desc: f.product_description };
     log.push(`${isNew ? 'create' : 'edit'} ${id} ${f.product_name} ${f.product_part_number} ${f.product_shop_price} active=${act} desc=${f.product_description}`);
     return send(302, '', { Location: `/mgmt/?page=edit_product&p_id=${id}` });
   }
@@ -89,7 +89,8 @@ const server = http.createServer(async (req, res) => {
     const rows = Object.keys(products).filter(id => +id <= 2).map(id => `<tr><td>${id}</td><td>${products[id].name}</td><td><a href="?page=edit_product&p_id=${id}">ערוך</a></td><td><a href="#" onclick="delete_product('${id}')">מחק</a></td></tr>`).join('');
     return send(200, page('products', `<table id="contact_table">${rows}</table><script>function delete_product(id){ if(confirm('בטוח?')){ fetch('/mgmt/products/delete.php?id='+id); } }</script>`));
   }
-  if (u.pathname === '/mgmt/products/view_product_pictures_upload.php') return send(200, page('pics', temp.filter(Boolean).map((n, i) => `<img src="Shops/shop_1/temp/${n}" onclick="delete_temp_product_picture('product_picture_${i + 1}')">`).join('')));
+  if (u.pathname === '/mgmt/products/delete_temp.php') { const n = +String(u.searchParams.get('p')).replace(/\D/g, ''); temp[n - 1] = undefined; log.push('temp delete #' + n); return send(200, 'ok'); }
+  if (u.pathname === '/mgmt/products/view_product_pictures_upload.php') return send(200, page('pics', temp.map((n, i) => n ? `<table><tr><td class="products_picture_border_view"><img src="Shops/shop_1/temp/${n}"></td></tr><tr><td><span onclick="delete_temp_product_picture('product_picture_${i + 1}')">מחק</span></td></tr></table>` : '').join('') + `<script>function delete_temp_product_picture(p){ if(confirm('למחוק?')) fetch('/mgmt/products/delete_temp.php?p='+p); }</script>`));
   if (pg === 'edit_product') { const id = +u.searchParams.get('p_id'); const p = products[id]; temp = [...(p?.pics || [])]; return send(200, page('edit', p ? productForm('/mgmt/products/edit_product_function.php', p, id) + picForms(id) : 'לא נמצא')); }
   if (pg === 'new_product') temp = [];
   if (pg === 'new_product') return send(200, page('new', productForm('/mgmt/products/new_product_function.php', {}, '') + picForms('')));

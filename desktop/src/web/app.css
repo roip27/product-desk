@@ -121,3 +121,9 @@ dialog p{margin:0}
 .recent li{cursor:pointer;border-radius:10px;padding-inline:6px}.recent li:hover{background:var(--surface2)}
 .recent .empty{cursor:default;color:var(--muted);font-size:14px;line-height:1.6}.recent .empty:hover{background:none}
 #pSkuMsg button{margin-inline-start:8px}
+.changes{list-style:none;padding:0;margin:12px 0 18px;display:grid;gap:10px;min-width:min(420px,80vw)}
+.changes li{background:var(--surface2);border-radius:12px;padding:10px 12px;line-height:1.6}
+.changes b{display:block;font-size:14px;color:var(--muted)}
+.changes s{color:#b91c1c;margin-inline-end:6px}.changes ins{color:#15803d;text-decoration:none}
+.thumb.gone .img{opacity:.35}.thumb .del{color:#b91c1c;font-weight:600}
+.thumb .x.rm{background:rgb(255 255 255/.92);color:#b91c1c}

@@ -147,6 +147,24 @@ const handlers = {
   },
   // The store's logo is kept inside the installed program only, not on the public web address.
   async brand() { const f = brandFile('logo.png'); return { logo: f ? 'data:image/png;base64,' + fs.readFileSync(f).toString('base64') : '' }; },
+  // Runs one of the portal's own page actions in a hidden window, the same way a person clicking it would.
+  // Only actions on the list below are allowed.
+  async portalCall({ url, fn, args = [], waitMs = 2500 }) {
+    const ALLOWED = ['delete_temp_product_picture', 'delete_product'];
+    if (!allowedUrl(url) || !ALLOWED.includes(fn) || !Array.isArray(args) || args.some(a => typeof a !== 'string' && typeof a !== 'number')) throw new Error('blocked');
+    const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true } });
+    try {
+      await w.loadURL(url);
+      const result = await w.webContents.executeJavaScript(`(() => {
+        if (typeof ${fn} !== 'function') return 'no-function';
+        window.confirm = () => true; window.alert = () => {};
+        ${fn}(...${JSON.stringify(args)});
+        return 'ok';
+      })()`);
+      await new Promise(r => setTimeout(r, Math.min(+waitMs || 2500, 8000)));
+      return { result };
+    } finally { if (!w.isDestroyed()) w.destroy(); }
+  },
   async saveDiag({ text }) {
     const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('desktop'), 'בדיקת-חיבור.txt'), filters: [{ name: 'Text', extensions: ['txt'] }] });
     if (r.canceled || !r.filePath) return { saved: false };
