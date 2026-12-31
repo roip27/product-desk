@@ -1,5 +1,5 @@
 'use strict';
-window.PD_WEB_VERSION = '1.1.0';
+window.PD_WEB_VERSION = '1.2.0';
 {
 const $ = id => document.getElementById(id);
 const screens = ['scrHelper', 'scrPhone', 'scrSettings', 'scrHome', 'scrForm'];
@@ -66,26 +66,38 @@ async function start() {
   await connectAndIndex();
 }
 
+// The SKU list is kept on this computer. On start only new products are added, quietly in the background.
+// Every 7 days (or on "רענון מלא") all products are read again, also in the background, while the saved list stays in use.
+let bgRunning = false;
 async function connectAndIndex(full = false) {
   setConn('', 'מתחבר לפורטל…');
-  try {
-    await Portal.ensureSession();
-    setConn('ok', 'מחובר לפורטל');
-  } catch (e) { setConn('bad', 'לא מחובר'); msg('skuMsg', errText(e), 'err'); return false; }
+  try { await Portal.ensureSession(); setConn('ok', 'מחובר לפורטל'); }
+  catch (e) { setConn('bad', 'לא מחובר'); msg('skuMsg', errText(e), 'err'); return false; }
   const ix = Portal.loadIndex();
-  const first = full || !ix.complete;
-  try {
-    if (first) busy(true, 'בונה רשימה של כל המק"טים מהפורטל. בפעם הראשונה זה לוקח כמה דקות.', 0);
-    await Portal.updateIndex((d, t) => { if (first) busy(true, `בונה רשימת מק"טים… ${d} מתוך ${t}`, t ? d / t * 100 : 100); }, full);
-  } catch (e) { msg('skuMsg', errText(e), 'err'); busy(false); showIndexInfo(); return false; }
-  busy(false); showIndexInfo();
-  return Portal.loadIndex().complete;
+  if (!ix.complete) {
+    try {
+      busy(true, 'בונה רשימה של כל המק"טים מהפורטל. זה קורה רק בפעם הראשונה, ולוקח כמה דקות.', 0);
+      await Portal.updateIndex((d, t) => busy(true, `בונה רשימת מק"טים… ${d} מתוך ${t}`, t ? d / t * 100 : 100), 'full');
+    } catch (e) { msg('skuMsg', errText(e), 'err'); busy(false); showIndexInfo(); return false; }
+    busy(false); showIndexInfo();
+    return Portal.loadIndex().complete;
+  }
+  backgroundRefresh(full ? 'full' : (Portal.needsFull() ? 'full' : 'catchup'));
+  showIndexInfo();
+  return true;
+}
+async function backgroundRefresh(mode) {
+  if (bgRunning) return; bgRunning = true; showIndexInfo();
+  try { await Portal.updateIndex((d, t) => { const el = $('bgInfo'); if (el) el.textContent = mode === 'full' ? `מרענן את כל הרשימה ברקע… ${d} מתוך ${t}` : 'מוסיף מוצרים חדשים ברקע…'; }, mode); }
+  catch {}
+  finally { bgRunning = false; showIndexInfo(); }
 }
 function showIndexInfo() {
   const ix = Portal.loadIndex(); const n = Object.keys(ix.items).length;
   const when = ix.updatedAt ? new Date(ix.updatedAt).toLocaleString('he-IL', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
-  $('indexInfo').innerHTML = (n ? `<span>${n} מוצרים ברשימה</span><span>עודכן ${esc(when)}</span><button type="button" id="btnReindex">רענון מלא</button>` : '<span>רשימת המק"טים עוד לא מוכנה</span>') + '<button type="button" id="btnDiagHome">בדיקת חיבור</button>';
-  const b = $('btnReindex'); if (b) b.onclick = () => connectAndIndex(true);
+  const cnt = ix.count || n;
+  $('indexInfo').innerHTML = (cnt ? `<span>${cnt} מוצרים ברשימה</span><span>עודכן ${esc(when)}</span>` + (bgRunning ? '<span id="bgInfo">מעדכן ברקע…</span>' : '<button type="button" id="btnReindex">רענון מלא</button>') : '<span>רשימת המק"טים עוד לא מוכנה</span>') + '<button type="button" id="btnDiagHome">בדיקת חיבור</button>';
+  const b = $('btnReindex'); if (b) b.onclick = () => backgroundRefresh('full');
   $('btnDiagHome').onclick = () => { openSettings(); runDiag(); };
 }
 
@@ -150,16 +162,23 @@ $('skuForm').onsubmit = async e => {
   msg('skuMsg', 'בודק…');
   try {
     if (!Portal.loadIndex().complete) { if (!await connectAndIndex()) { if (!$('skuMsg').classList.contains('err')) msg('skuMsg', NOT_READY, 'err'); return; } }
-    else await Portal.updateIndex(null);
-    const ix = Portal.loadIndex();
-    if (!ix.complete) { msg('skuMsg', NOT_READY, 'err'); return; }
-    const hit = Portal.findSku(sku);
-    if (!hit) {
+    if (!Portal.loadIndex().complete) { msg('skuMsg', NOT_READY, 'err'); return; }
+    await Portal.ensureSession();
+    // Each answer is checked live in the portal, so an old list can't give a wrong "new".
+    const matches = p => p && (Portal.norm(p.sku) === Portal.norm(sku) || Portal.norm(p.sku2) === Portal.norm(sku));
+    let hit = Portal.findSku(sku);
+    current = hit ? await Portal.refreshOne(hit.id) : null;
+    if (!matches(current)) {
+      msg('skuMsg', 'בודק בפורטל אם נוספו מוצרים…');
+      await Portal.updateIndex(null, 'quick');
+      hit = Portal.findSku(sku);
+      current = hit ? await Portal.refreshOne(hit.id) : null;
+    }
+    if (!matches(current)) {
+      const ix = Portal.loadIndex();
       msg('skuMsg', `מק"ט ${sku} לא נמצא בין ${ix.count} המוצרים באתר. אפשר ליצור מוצר חדש.`, 'ok');
       openForm('new', { sku }); return;
     }
-    current = await Portal.refreshOne(hit.id) || hit;
-    if (!current || Portal.norm(current.sku) !== Portal.norm(sku)) { msg('skuMsg', 'המק"ט הזה כבר לא קיים בפורטל. אפשר לבדוק שוב.', 'err'); return; }
     msg('skuMsg', '');
     renderFound();
   } catch (err) { msg('skuMsg', errText(err), 'err'); }
@@ -285,7 +304,7 @@ $('btnPublish').onclick = async () => {
   try {
     let info;
     if (mode === 'new') {
-      await Portal.updateIndex(null);
+      await Portal.updateIndex(null, 'quick');
       if (!Portal.loadIndex().complete) throw new Error('INDEX_NOT_READY');
       if (Portal.findSku(f.sku)) throw Object.assign(new Error('DUP'), {});
       info = await Portal.createProduct(f, files.map(x => x.file));

@@ -101,10 +101,34 @@ const Portal = (() => {
       pics: [...new Set(pics)]
     };
   }
-  async function readProduct(id) {
+  // The portal keeps "the product being edited" and its pictures in the login session.
+  // Opening a product page replaces them, so anything that uses them runs alone, with nothing else reading in between.
+  const lock = { readers: 0, writing: false };
+  const pause = ms => new Promise(r => setTimeout(r, ms));
+  async function shared(fn) { while (lock.writing) await pause(60); lock.readers++; try { return await fn(); } finally { lock.readers--; } }
+  async function exclusive(fn) {
+    while (lock.writing) await pause(60);
+    lock.writing = true;
+    try { while (lock.readers > 0) await pause(60); return await fn(); }
+    finally { lock.writing = false; }
+  }
+  async function readProductRaw(id) {
     const page = await getLogged(`${MGMT}?page=edit_product&p_id=${id}`);
     return { info: parseEdit(page.doc, id), page };
   }
+  // The pictures of the product whose page was opened last, as the portal's own picture box shows them.
+  async function sessionPictures(id) {
+    const v = await get(`${MGMT}products/view_product_pictures_upload.php`);
+    return [...v.doc.images].map(i => i.getAttribute('src') || '').filter(src => /\.(jpe?g|png|gif|webp)(\?|$)/i.test(src) && !/images\/others|mgmt\/images/.test(src))
+      .map(src => new URL(src.replace(/\/temp\//, `/products/${id}/`), PORTAL).href);
+  }
+  async function readProductWithPictures(id) {
+    const r = await readProductRaw(id);
+    if (r.info) { try { const p = await sessionPictures(id); if (p.length || !r.info.pics.length) r.info.pics = p; } catch {} }
+    return r;
+  }
+  const readProduct = id => shared(() => readProductRaw(id));
+
   function idsIn(doc) {
     const ids = new Set();
     for (const a of doc.querySelectorAll('a[href*="p_id="]')) { const m = a.getAttribute('href').match(/p_id=(\d+)/); if (m) ids.add(+m[1]); }
@@ -145,11 +169,17 @@ const Portal = (() => {
   // Reads every product page by number. It keeps going past the last product it knows,
   // and stops only after a long run of numbers with no product, so a short list page can't hide products.
   const GAP = 150;
-  async function updateIndex(onProgress, full = false) {
-    const ix = full ? emptyIndex() : loadIndex();
-    const list = await listIds();
+  // mode: 'full' reads every product again (rare), 'catchup' adds new products using the list page,
+  // 'quick' only looks right after the last known product (used before calling a SKU new).
+  async function updateIndex(onProgress, mode = 'catchup') {
+    if (mode === true) mode = 'full'; if (!mode) mode = 'catchup';
+    const old = loadIndex();
+    const full = mode === 'full';
+    const ix = full ? { ...emptyIndex(), startedAt: Date.now() } : old;
+    const keepOld = full && old.complete;        // the saved list stays in use until the new one is ready
+    const list = mode === 'quick' ? { max: 0 } : await listIds();
     const start = (ix.scannedTo || 0) + 1; let next = start;
-    const gap = ix.complete ? 25 : GAP;
+    const gap = full || !ix.complete ? GAP : mode === 'quick' ? 10 : 25;
     const frontier = () => Math.max(list.max, ix.maxKnown || 0, ix.scannedTo || 0) + gap;
     let done = 0;
     const worker = async () => {
@@ -158,20 +188,25 @@ const Portal = (() => {
         try { const { info } = await readProduct(id); putInfo(ix, id, info); }
         catch (e) { if (e.message === 'SESSION' || e.message === 'NO_HELPER' || e.message === 'NO_NET') throw e; }
         done++; onProgress && onProgress(done, Math.max(done, frontier() - start + 1));
-        if (done % 25 === 0) saveIndex(ix);
+        if (done % 25 === 0 && !keepOld) saveIndex(ix);
       }
     };
     await Promise.all([worker(), worker(), worker()]);
-    ix.scannedTo = Math.max(ix.maxKnown || 0, list.max);
+    if (keepOld) { const now = loadIndex(); for (const [k, v] of Object.entries(now.items)) if (v.at && v.at > (ix.startedAt || 0)) putInfo(ix, v.id, v); }
+    ix.scannedTo = Math.max(ix.maxKnown || 0, list.max, ix.scannedTo || 0);
     saveIndex(ix);
     ix.complete = ix.count > 0;
     ix.updatedAt = Date.now();
+    if (full) ix.fullAt = Date.now();
     saveIndex(ix); return ix;
   }
-  async function refreshOne(id) {
-    const ix = loadIndex(); const { info } = await readProduct(id);
-    putInfo(ix, id, info); saveIndex(ix); return info;
+  const needsFull = () => { const ix = loadIndex(); return !ix.complete || !ix.fullAt || Date.now() - ix.fullAt > 7 * 864e5; };
+  async function refreshOneRaw(id) {
+    const { info } = await readProductWithPictures(id);
+    if (info) info.at = Date.now();
+    const ix = loadIndex(); putInfo(ix, id, info); saveIndex(ix); return info;
   }
+  const refreshOne = id => exclusive(() => refreshOneRaw(id));
   function findSku(sku) { return loadIndex().items[norm(sku)] || null; }
 
   // ---- writing ----
@@ -198,56 +233,62 @@ const Portal = (() => {
     return r;
   }
   const toB64 = file => new Promise(res => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.readAsDataURL(file); });
-  async function uploadPictures(id, files) {
-    const p = await getLogged(`${MGMT}?page=edit_product&p_id=${id}`);
-    const forms = [...p.doc.forms].filter(f => /upload_product_picture_function/.test(f.getAttribute('action') || ''));
+  // Pictures go into the portal's picture box for the open page, and are kept when that page's form is saved.
+  async function uploadPictures(doc, files) {
+    const forms = [...doc.forms].filter(f => /upload_product_picture_function/.test(f.getAttribute('action') || ''));
     for (let i = 0; i < files.length && i < forms.length; i++) {
       const f = forms[i]; const input = f.querySelector('input[type=file]');
-      await Bridge.call('postMultipart', {
-        url: actionUrl(p.doc, f.getAttribute('action')), fields: serialize(f),
+      const r = await Bridge.call('postMultipart', {
+        url: actionUrl(doc, f.getAttribute('action')), fields: serialize(f),
         file: { field: input.name, b64: await toB64(files[i]), type: 'image/jpeg', name: `picture_${i + 1}.jpg` }
       });
+      if (r.status >= 400) throw new Error('PORTAL_ERROR');
     }
   }
-  async function editProduct(id, fields, files) {
-    const { page } = await readProduct(id);
-    const form = [...page.doc.forms].find(f => /edit_product_function/.test(f.getAttribute('action') || ''));
-    if (!form) throw new Error('NO_FORM');
-    const pairs = serialize(form); applyFields(pairs, form, fields);
-    await post(page.doc, form, pairs);
-    if (files?.length) await uploadPictures(id, files);
-    return refreshOne(id);
+  function editProduct(id, fields, files) {
+    return exclusive(async () => {
+      const { page } = await readProductRaw(id);
+      const form = [...page.doc.forms].find(f => /edit_product_function/.test(f.getAttribute('action') || ''));
+      if (!form) throw new Error('NO_FORM');
+      if (files?.length) await uploadPictures(page.doc, files);
+      const pairs = serialize(form); applyFields(pairs, form, fields);
+      await post(page.doc, form, pairs);
+      return refreshOneRaw(id);
+    });
   }
-  async function createProduct(fields, files) {
-    const ix = loadIndex();
-    if (!ix.complete) throw new Error('INDEX_NOT_READY');
-    const before = Math.max(ix.maxKnown || 0, ix.scannedTo || 0);
-    const page = await getLogged(`${MGMT}?page=new_product`);
-    const form = [...page.doc.forms].find(f => /new_product_function/.test(f.getAttribute('action') || ''));
-    if (!form) throw new Error('NO_FORM');
-    const pairs = serialize(form); applyFields(pairs, form, fields);
-    const r = await post(page.doc, form, pairs);
-    // Find the new product: from the page the portal sent back, or by checking the next numbers.
-    let id = +((r.url || '').match(/p_id=(\d+)/) || [])[1] || 0;
-    let info = null;
-    if (id) info = await refreshOne(id);
-    if (!info || norm(info.sku) !== norm(fields.sku)) {
-      info = null;
-      for (let i = before + 1; i <= before + 40 && !info; i++) {
-        const { info: x } = await readProduct(i);
-        if (x && norm(x.sku) === norm(fields.sku)) { id = i; info = x; }
+  function createProduct(fields, files) {
+    return exclusive(async () => {
+      const ix = loadIndex();
+      if (!ix.complete) throw new Error('INDEX_NOT_READY');
+      const before = Math.max(ix.maxKnown || 0, ix.scannedTo || 0);
+      const page = await getLogged(`${MGMT}?page=new_product`);
+      const form = [...page.doc.forms].find(f => /new_product_function/.test(f.getAttribute('action') || ''));
+      if (!form) throw new Error('NO_FORM');
+      if (files?.length) await uploadPictures(page.doc, files);
+      const pairs = serialize(form); applyFields(pairs, form, fields);
+      const r = await post(page.doc, form, pairs);
+      // Find the new product: from the page the portal sent back, or by checking the next numbers.
+      let id = +((r.url || '').match(/p_id=(\d+)/) || [])[1] || 0;
+      let info = id ? (await readProductRaw(id)).info : null;
+      if (!info || norm(info.sku) !== norm(fields.sku)) {
+        info = null;
+        for (let i = before + 1; i <= before + 40 && !info; i++) {
+          const { info: x } = await readProductRaw(i);
+          if (x && norm(x.sku) === norm(fields.sku)) { id = i; info = x; }
+        }
       }
       if (!info) throw new Error('NOT_CREATED');
-      const ix2 = loadIndex(); putInfo(ix2, id, info); ix2.scannedTo = Math.max(ix2.scannedTo, id); saveIndex(ix2);
-    }
-    if (files?.length) { await uploadPictures(id, files); info = await refreshOne(id); }
-    return info;
+      info = await refreshOneRaw(id);
+      const ix2 = loadIndex(); ix2.scannedTo = Math.max(ix2.scannedTo, id); saveIndex(ix2);
+      return info;
+    });
   }
-  async function deleteProduct(id) {
+  const deleteProduct = id => exclusive(() => deleteProductRaw(id));
+  async function deleteProductRaw(id) {
     await ensureSession();
     const r = await Bridge.call('deleteProduct', { id });
     if (r.result !== 'ok') throw new Error('NO_DELETE');
-    const { info } = await readProduct(id);
+    const { info } = await readProductRaw(id);
     if (info) throw new Error('STILL_THERE');
     const ix = loadIndex(); putInfo(ix, id, null); saveIndex(ix);
   }
@@ -284,9 +325,9 @@ const Portal = (() => {
     } catch (e) { line(false, 'לא הצלחתי להציג את רשימת המוצרים: ' + e.message); }
     if (sampleId) {
       try {
-        const { info, page } = await readProduct(sampleId);
+        const { info, page } = await exclusive(() => readProductWithPictures(sampleId));
         const forms = [...page.doc.forms];
-        line(!!info, `מוצר מספר ${sampleId}: ${forms.length} טפסים, ${info ? `שם "${info.name}", מק"ט "${info.sku}"${info.sku2 ? `, מק"ט פנימי "${info.sku2}"` : ''}` : 'לא הצלחתי לקרוא את פרטי המוצר'}`);
+        line(!!info, `מוצר מספר ${sampleId}: ${forms.length} טפסים, ${info ? `שם "${info.name}", מק"ט "${info.sku}"${info.sku2 ? `, מק"ט פנימי "${info.sku2}"` : ''}, ${info.pics.length} תמונות` : 'לא הצלחתי לקרוא את פרטי המוצר'}`);
         X.push('--- product page forms ---\n' + forms.map(f => `form action=${f.getAttribute('action')}\n  ` + [...f.elements].filter(e => e.name).map(e => `${e.name}(${e.type})`).join(', ')).join('\n'));
         X.push('--- product page labels near SKU ---\n' + [...page.doc.querySelectorAll('td,label,span,div')].map(e => e.textContent.trim()).filter(t => /מק"?ט|מקט/.test(t) && t.length < 60).slice(0, 15).join(' | '));
       } catch (e) { line(false, `דף מוצר ${sampleId} לא נפתח: ` + e.message); }
@@ -295,5 +336,5 @@ const Portal = (() => {
     line(ix.complete, `רשימת המק"טים במחשב: ${ix.count} מוצרים, נבדקו מספרים עד ${ix.scannedTo || 0}${ix.updatedAt ? ', עודכנה ' + new Date(ix.updatedAt).toLocaleString('he-IL') : ''}`);
     return { text: L.join('\n'), extra: X.join('\n\n') };
   }
-  return { diagnose, init, ensureSession, categories, updateIndex, loadIndex, findSku, refreshOne, editProduct, createProduct, deleteProduct, siteLink, norm };
+  return { needsFull, diagnose, init, ensureSession, categories, updateIndex, loadIndex, findSku, refreshOne, editProduct, createProduct, deleteProduct, siteLink, norm };
 })();

@@ -23,6 +23,8 @@ const products = {
 };
 const cats = { 2: 'בובות', 3: 'פאזלים', 4: 'מים וכדורים' };
 const log = [];
+let temp = []; // the portal's picture box for the open page
+products[4].pics = ['picture_11.jpg','picture_12.jpg'];
 const page = (title, inner) => `<!doctype html><html><head><meta http-equiv="Content-Type" content="text/html; charset=windows-1255"><title>${title}</title></head><body><a href="/mgmt/login/logout.php">התנתק</a>${inner}</body></html>`;
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 function productForm(action, p, id) {
@@ -42,7 +44,7 @@ function productForm(action, p, id) {
 function picForms(id) {
   let s = '';
   for (let i = 1; i <= 6; i++) s += `<form method="post" enctype="multipart/form-data" action="/mgmt/products/upload_product_picture_function.php"><input type="hidden" name="product_id" value="${id}"><input type="hidden" name="picture_number" value="${i}"><input type="file" name="picture_${i}"><input type="submit"></form>`;
-  return s + (products[id]?.pics || []).map(n => `<img src="/images/products/${id}/${n}">`).join('');
+  return s + '<iframe src="/mgmt/products/view_product_pictures_upload.php"></iframe>';
 }
 function read(req) { return new Promise(r => { const b = []; req.on('data', c => b.push(c)); req.on('end', () => r(Buffer.concat(b))); }); }
 
@@ -65,19 +67,19 @@ const server = http.createServer(async (req, res) => {
   if (u.pathname === '/mgmt/products/delete.php') { delete products[u.searchParams.get('id')]; log.push('delete ' + u.searchParams.get('id')); return send(200, 'ok'); }
   if (u.pathname === '/mgmt/products/upload_product_picture_function.php') {
     const raw = await read(req); const ct = req.headers['content-type'] || '';
-    const id = (raw.toString('latin1').match(/name="product_id"\r\n\r\n(\d+)/) || [])[1];
     const n = (raw.toString('latin1').match(/name="picture_number"\r\n\r\n(\d+)/) || [])[1];
+    const id = 'temp';
     const hasJpeg = raw.includes(Buffer.from([0xff, 0xd8, 0xff]));
     log.push(`picture ${id} #${n} ${raw.length}b multipart=${/multipart\/form-data/.test(ct)} jpeg=${hasJpeg}`);
-    if (products[id]) (products[id].pics ||= []).push(`p${n}.jpg`);
-    return send(302, '', { Location: `/mgmt/?page=edit_product&p_id=${id}` });
+    temp[+n - 1] = `picture_${900 + +n}.jpg`;
+    return send(200, '<script>parent.refresh()</script>');
   }
   if (u.pathname === '/mgmt/products/new_product_function.php' || u.pathname === '/mgmt/products/edit_product_function.php') {
     const f = dec1255Form((await read(req)).toString('latin1'));
     const isNew = u.pathname.includes('new_');
     const id = isNew ? Math.max(...Object.keys(products).map(Number), 0) + 1 : +f.product_id;
     const act = f.product_active === '0' ? 'לא' : 'כן';
-    products[id] = { ...(products[id] || {}), name: f.product_name, sku: f.product_part_number, price: f.product_shop_price, sale: f.product_club_price, cat: f.product_category, active: act, desc: f.product_description };
+    products[id] = { ...(products[id] || {}), pics: temp.filter(Boolean), name: f.product_name, sku: f.product_part_number, price: f.product_shop_price, sale: f.product_club_price, cat: f.product_category, active: act, desc: f.product_description };
     log.push(`${isNew ? 'create' : 'edit'} ${id} ${f.product_name} ${f.product_part_number} ${f.product_shop_price} active=${act} desc=${f.product_description}`);
     return send(302, '', { Location: `/mgmt/?page=edit_product&p_id=${id}` });
   }
@@ -87,8 +89,10 @@ const server = http.createServer(async (req, res) => {
     const rows = Object.keys(products).filter(id => +id <= 2).map(id => `<tr><td>${id}</td><td>${products[id].name}</td><td><a href="?page=edit_product&p_id=${id}">ערוך</a></td><td><a href="#" onclick="delete_product('${id}')">מחק</a></td></tr>`).join('');
     return send(200, page('products', `<table id="contact_table">${rows}</table><script>function delete_product(id){ if(confirm('בטוח?')){ fetch('/mgmt/products/delete.php?id='+id); } }</script>`));
   }
-  if (pg === 'edit_product') { const id = +u.searchParams.get('p_id'); const p = products[id]; return send(200, page('edit', p ? productForm('/mgmt/products/edit_product_function.php', p, id) + picForms(id) : 'לא נמצא')); }
-  if (pg === 'new_product') return send(200, page('new', productForm('/mgmt/products/new_product_function.php', {}, '')));
+  if (u.pathname === '/mgmt/products/view_product_pictures_upload.php') return send(200, page('pics', temp.filter(Boolean).map((n, i) => `<img src="Shops/shop_1/temp/${n}" onclick="delete_temp_product_picture('product_picture_${i + 1}')">`).join('')));
+  if (pg === 'edit_product') { const id = +u.searchParams.get('p_id'); const p = products[id]; temp = [...(p?.pics || [])]; return send(200, page('edit', p ? productForm('/mgmt/products/edit_product_function.php', p, id) + picForms(id) : 'לא נמצא')); }
+  if (pg === 'new_product') temp = [];
+  if (pg === 'new_product') return send(200, page('new', productForm('/mgmt/products/new_product_function.php', {}, '') + picForms('')));
   send(404, 'nf');
 });
 module.exports = { server, log, products, GATE, FORM };
