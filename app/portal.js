@@ -119,12 +119,25 @@ const Portal = (() => {
   // The pictures of the product whose page was opened last, as the portal's own picture box shows them.
   async function sessionPictures(id) {
     const v = await get(`${MGMT}products/view_product_pictures_upload.php`);
-    return [...v.doc.images].map(i => i.getAttribute('src') || '').filter(src => /\.(jpe?g|png|gif|webp)(\?|$)/i.test(src) && !/images\/others|mgmt\/images/.test(src))
-      .map(src => new URL(src.replace(/\/temp\//, `/products/${id}/`), PORTAL).href);
+    // Each picture sits next to its own delete button, which names its place (1 to 6).
+    const pics = []; const waiting = [];
+    for (const el of v.doc.querySelectorAll('img, [onclick*="product_picture_"]')) {
+      if (el.tagName === 'IMG') {
+        const src = el.getAttribute('src') || '';
+        if (!/\.(jpe?g|png|gif|webp)(\?|$)/i.test(src) || /images\/others|mgmt\/images/.test(src)) continue;
+        const p = { url: new URL(src.replace(/\/temp\//, `/products/${id}/`), PORTAL).href, slot: 0 };
+        pics.push(p); waiting.push(p);
+      } else {
+        const m = (el.getAttribute('onclick') || '').match(/product_picture_(\d+)/);
+        if (m && waiting.length) waiting.shift().slot = +m[1];
+      }
+    }
+    pics.forEach((p, i) => { if (!p.slot) p.slot = i + 1; });
+    return pics;
   }
   async function readProductWithPictures(id) {
     const r = await readProductRaw(id);
-    if (r.info) { try { const p = await sessionPictures(id); if (p.length || !r.info.pics.length) r.info.pics = p; } catch {} }
+    if (r.info) { try { const p = await sessionPictures(id); r.info.pics = p.map(x => x.url); r.info.picSlots = p.map(x => x.slot); } catch {} }
     return r;
   }
   const readProduct = id => shared(() => readProductRaw(id));
@@ -234,13 +247,17 @@ const Portal = (() => {
   }
   const toB64 = file => new Promise(res => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.readAsDataURL(file); });
   // Pictures go into the portal's picture box for the open page, and are kept when that page's form is saved.
-  async function uploadPictures(doc, files) {
+  // uploads: [{ slot, file }] where slot is the picture place 1 to 6 (a new picture in a taken place replaces it).
+  async function uploadPictures(doc, uploads) {
+    if (uploads.length && uploads[0] instanceof Blob) uploads = uploads.map((file, i) => ({ slot: i + 1, file }));
     const forms = [...doc.forms].filter(f => /upload_product_picture_function/.test(f.getAttribute('action') || ''));
-    for (let i = 0; i < files.length && i < forms.length; i++) {
-      const f = forms[i]; const input = f.querySelector('input[type=file]');
+    for (const u of uploads) {
+      const f = forms.find(x => (x.querySelector('[name="picture_number"]') || {}).value == u.slot) || forms[u.slot - 1];
+      if (!f) continue;
+      const input = f.querySelector('input[type=file]');
       const r = await Bridge.call('postMultipart', {
         url: actionUrl(doc, f.getAttribute('action')), fields: serialize(f),
-        file: { field: input.name, b64: await toB64(files[i]), type: 'image/jpeg', name: `picture_${i + 1}.jpg` }
+        file: { field: input.name, b64: await toB64(u.file), type: 'image/jpeg', name: `picture_${u.slot}.jpg` }
       });
       if (r.status >= 400) throw new Error('PORTAL_ERROR');
     }

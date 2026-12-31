@@ -17,16 +17,15 @@ module.exports = (win) => {
       try {
         await step('version', `window.PD_WEB_VERSION`);
         await step('login', `Bridge.call('saveCreds',{creds:{gateUser:'gateuser',gatePass:'gatepw',formUser:'שלום',formPass:'סיסמה 1'}}).then(()=>Bridge.call('login'))`);
-        await step('first build', `Portal.init().then(()=>Portal.updateIndex(null,'full')).then(ix=>({count:ix.count,complete:ix.complete,fullAt:!!ix.fullAt}))`);
-        await step('needsFull after build', `Portal.needsFull()`);
-        await step('pics of product 4 (2 in portal)', `Portal.refreshOne(4).then(i=>i.pics)`);
-        await step('UI SKU C-300 shows pics', `(async()=>{ document.getElementById('sku').value='C-300'; document.getElementById('skuForm').requestSubmit(); await new Promise(r=>setTimeout(r,2500)); return [document.getElementById('fChips').textContent, document.getElementById('fPic').style.backgroundImage]; })()`);
-        await step('edit 4 keeps pics', `Portal.editProduct(4,{price:'25'},[]).then(i=>({price:i.price,pics:i.pics.length}))`);
-        await step('edit 4 replaces pic 1', `(async()=>{ const f=await ${jpg}; const i=await Portal.editProduct(4,{},[f]); return i.pics; })()`);
-        await step('add product in portal behind app, then UI finds it', `(async()=>{ await fetch('http://127.0.0.1:8765/mgmt/x').catch(()=>{}); return 'skip'; })()`);
-        await step('create with 2 pics', `(async()=>{ const f=await ${jpg}; const i=await Portal.createProduct({sku:'NEW-2',name:'חדש עם תמונות',category:'3',price:'60',sale:null,description:null,active:true},[f,f]); return {id:i.id,pics:i.pics}; })()`);
-        await step('parallel index + edit stay correct', `(async()=>{ const a=Portal.updateIndex(null,'full'); const b=Portal.editProduct(1,{price:'111'},[]); const [ix,i]=await Promise.all([a,b]); return {price:i.price,pics1:i.pics.length,count:ix.count}; })()`);
-        await step('diagnose', `Portal.diagnose().then(r=>r.text.split('\\n').filter(l=>/מוצר מספר/.test(l)))`);
+        await step('first build', `Portal.init().then(()=>Portal.updateIndex(null,'full')).then(ix=>ix.count)`);
+        await step('version line', `(async()=>{ await new Promise(r=>setTimeout(r,500)); document.getElementById('btnRecheck').click(); await new Promise(r=>setTimeout(r,2500)); return document.getElementById('verLine').textContent; })()`);
+        await step('card shows 2 thumbs', `(async()=>{ document.getElementById('sku').value='C-300'; document.getElementById('skuForm').requestSubmit(); await new Promise(r=>setTimeout(r,2500)); return document.querySelectorAll('#fThumbs button').length; })()`);
+        await step('edit screen shows both pictures', `(async()=>{ document.getElementById('btnEdit').click(); await new Promise(r=>setTimeout(r,1500)); return [...document.querySelectorAll('#thumbs .thumb span')].map(e=>e.textContent); })()`);
+        await step('add pic goes to place 3 and saves', `(async()=>{ const f=await ${jpg}; const i=await Portal.editProduct(4,{},[{slot:3,file:f}]); return {pics:i.pics.map(u=>u.split('/').pop()), slots:i.picSlots}; })()`);
+        await step('recent list', `(()=>{ return document.getElementById('recent').textContent.slice(0,120); })()`);
+        await step('new button + existing SKU', `(async()=>{ document.getElementById('btnBack').click(); document.getElementById('btnNew').click(); await new Promise(r=>setTimeout(r,800)); const i=document.getElementById('pSku'); i.value='c-300'; i.dispatchEvent(new Event('change')); await new Promise(r=>setTimeout(r,2500)); return document.getElementById('pSkuMsg').textContent; })()`);
+        await step('new button + new SKU', `(async()=>{ const i=document.getElementById('pSku'); i.value='ZZ-1'; i.dispatchEvent(new Event('change')); await new Promise(r=>setTimeout(r,2500)); return document.getElementById('pSkuMsg').textContent; })()`);
+        await win.webContents.capturePage().then(img => fs.writeFileSync(path.join(__dirname,'shot.png'), img.toPNG()));
       } finally {
         console.log('RESULTS\n' + out.map(o => o.join(' | ')).join('\n'));
         console.log('PORTAL LOG\n' + mock.log.filter(l => !/^401/.test(l)).join('\n'));

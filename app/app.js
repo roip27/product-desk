@@ -1,5 +1,5 @@
 'use strict';
-window.PD_WEB_VERSION = '1.2.0';
+window.PD_WEB_VERSION = '1.3.0';
 {
 const $ = id => document.getElementById(id);
 const screens = ['scrHelper', 'scrPhone', 'scrSettings', 'scrHome', 'scrForm'];
@@ -42,11 +42,14 @@ function ask(text) {
 }
 
 // ---------- recent actions (this computer only) ----------
-function recent(add) {
+// Shows the last actions done on this computer. A tap opens that product again.
+function recent(add, sku) {
   let list = []; try { list = JSON.parse(localStorage.getItem('pd-recent')) || []; } catch {}
-  if (add) { list.unshift({ t: add, at: Date.now() }); list = list.slice(0, 8); try { localStorage.setItem('pd-recent', JSON.stringify(list)); } catch {} }
-  const fmt = at => { const d = new Date(at), n = new Date(); return d.toDateString() === n.toDateString() ? d.toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric' }); };
-  $('recent').innerHTML = list.map(r => `<li><span>${esc(r.t)}</span><time>${fmt(r.at)}</time></li>`).join('');
+  if (add) { list.unshift({ t: add, sku: sku || '', at: Date.now() }); list = list.slice(0, 10); try { localStorage.setItem('pd-recent', JSON.stringify(list)); } catch {} }
+  const fmt = at => { const d = new Date(at), n = new Date(); return d.toDateString() === n.toDateString() ? d.toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric' }) + ' ' + d.toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }); };
+  $('recent').innerHTML = list.length ? list.map((r, i) => `<li data-i="${i}" title="${r.sku ? 'לפתוח את מק&quot;ט ' + esc(r.sku) : ''}"><span>${esc(r.t)}${r.sku ? ` · מק"ט ${esc(r.sku)}` : ''}</span><time>${fmt(r.at)}</time></li>`).join('')
+    : '<li class="empty">כאן יופיעו המוצרים שהוספת, עדכנת, הסתרת או מחקת מהמחשב הזה, עם השעה. לחיצה על שורה פותחת את המוצר.</li>';
+  $('recent').querySelectorAll('li[data-i]').forEach(li => li.onclick = () => { const r = list[+li.dataset.i]; if (!r?.sku) return; show('scrHome'); $('sku').value = r.sku; $('skuForm').requestSubmit(); });
 }
 
 // ---------- start ----------
@@ -56,7 +59,7 @@ let helperOk = false, hasCreds = false;
 async function start() {
   recent();
   setConn('', 'בודק חיבור…');
-  try { const r = await Bridge.call('ping'); helperOk = true; hasCreds = r.hasCreds; }
+  try { const r = await Bridge.call('ping'); helperOk = true; hasCreds = r.hasCreds; $('verLine').textContent = `גרסת המסכים ${window.PD_WEB_VERSION} · גרסת התוכנה ${r.version}${location.protocol === 'file:' ? ' · עותק מקומי, בלי אינטרנט' : ''}`; }
   catch { helperOk = false; }
   if (!helperOk) { setConn('bad', 'לא מחובר'); show('scrHelper'); return; }
   Bridge.call('brand').then(b => { if (b && b.logo) { const el = document.querySelector('.top .logo'); el.innerHTML = ''; const img = new Image(); img.src = b.logo; img.alt = ''; el.appendChild(img); el.classList.add('img'); } }).catch(() => {});
@@ -177,7 +180,7 @@ $('skuForm').onsubmit = async e => {
     if (!matches(current)) {
       const ix = Portal.loadIndex();
       msg('skuMsg', `מק"ט ${sku} לא נמצא בין ${ix.count} המוצרים באתר. אפשר ליצור מוצר חדש.`, 'ok');
-      openForm('new', { sku }); return;
+      openForm('new', { sku, checked: true }); return;
     }
     msg('skuMsg', '');
     renderFound();
@@ -191,6 +194,8 @@ function renderFound() {
   $('fPrice').innerHTML = sale ? `${esc(p.sale)} ₪<s>${esc(p.price)} ₪</s>` : `${esc(p.price)} ₪`;
   $('fChips').innerHTML = [`<span class="chip">${esc(p.category)}</span>`, p.active ? '<span class="chip ok">מוצג באתר</span>' : '<span class="chip off">מוסתר מהאתר</span>', `<span class="chip">${p.pics.length} תמונות</span>`].join('');
   const pic = $('fPic'); pic.textContent = p.pics[0] ? '' : 'אין תמונה'; pic.style.backgroundImage = p.pics[0] ? `url("${p.pics[0]}")` : '';
+  $('fThumbs').innerHTML = p.pics.length > 1 ? p.pics.map((u, i) => `<button type="button" aria-label="תמונה ${i + 1}" aria-pressed="${i === 0}" style="background-image:url('${u}')" data-i="${i}"></button>`).join('') : '';
+  $('fThumbs').querySelectorAll('button').forEach(b => b.onclick = () => { pic.style.backgroundImage = `url("${p.pics[+b.dataset.i]}")`; $('fThumbs').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); });
   $('fLink').href = Portal.siteLink(p); $('fLink').classList.toggle('off', !p.active);
   $('btnHide').textContent = p.active ? 'הסתרה מהאתר' : 'החזרה לאתר';
   $('found').classList.remove('off');
@@ -205,7 +210,7 @@ $('btnHide').onclick = async () => {
     if (!info || info.active === p.active) throw new Error('PORTAL_ERROR');
     current = info; renderFound();
     toast(info.active ? 'המוצר מוצג שוב באתר' : 'המוצר הוסתר מהאתר');
-    recent(`${info.name} · ${info.active ? 'הוחזר לאתר' : 'הוסתר'}`);
+    recent(`${info.name} · ${info.active ? 'הוחזר לאתר' : 'הוסתר'}`, info.sku);
   } catch (err) { msg('skuMsg', errText(err), 'err'); }
   finally { busy(false); }
 };
@@ -226,12 +231,23 @@ $('btnDelOk').onclick = async () => {
 };
 
 // ---------- product form ----------
-let mode = 'new', files = [], cats = [], catValue = '';
+// Pictures: 6 places, like in the portal. Each place shows the picture that's there now,
+// and a new picture chosen for it replaces it when saving.
+let mode = 'new', slots = [], cats = [], catValue = '', replaceSlot = 0, skuOk = false;
+const files = { get length() { return slots.filter(x => x.file).length; } };
+function freshSlots(data) {
+  slots = Array.from({ length: 6 }, () => ({ url: '', file: null, preview: '', shrunk: false }));
+  (data.pics || []).forEach((u, i) => { const n = (data.picSlots && data.picSlots[i]) || i + 1; if (n >= 1 && n <= 6) slots[n - 1].url = u; });
+}
 async function openForm(m, data) {
-  mode = m; files = [];
+  mode = m; freshSlots(m === 'edit' ? data : {});
   if (!cats.length) { try { cats = await Portal.categories(); } catch (err) { msg('skuMsg', errText(err), 'err'); return; } }
   $('formTitle').textContent = m === 'new' ? 'מוצר חדש' : 'עריכת מוצר';
-  $('formSub').textContent = m === 'new' ? `מק"ט ${data.sku} · עוד לא קיים באתר` : `מק"ט ${data.sku} · מוצר מספר ${data.id}`;
+  $('formSub').textContent = m === 'new' ? '' : `מק"ט ${data.sku} · מוצר מספר ${data.id}`;
+  $('skuCard').classList.toggle('off', m !== 'new');
+  $('pSku').value = m === 'new' ? (data.sku || '') : (data.sku || '');
+  skuOk = m === 'new' ? !!data.checked : true;
+  msg('pSkuMsg', m === 'new' && data.checked ? `המק"ט עוד לא קיים באתר` : '', m === 'new' && data.checked ? 'ok' : '');
   $('pName').value = data.name || '';
   $('pPrice').value = data.price || '';
   $('pSale').value = data.sale && Number(data.sale) > 0 ? data.sale : '';
@@ -239,39 +255,71 @@ async function openForm(m, data) {
   $('pActive').checked = data.active !== false;
   catValue = (cats.find(c => c.text === data.category) || {}).value || '';
   renderCats(); renderThumbs(); renderPreview();
-  $('picHint').textContent = m === 'edit' && data.pics?.length ? `יש למוצר ${data.pics.length} תמונות. תמונות שתוסיפו כאן יחליפו אותן לפי הסדר.` : '';
+  $('picHint').textContent = m === 'edit' && slots.some(x => x.url) ? 'לחיצה על תמונה מחליפה אותה. תמונות חדשות נכנסות למקומות הפנויים.' : '';
   $('btnPublish').textContent = m === 'new' ? 'פרסום באתר' : 'שמירת השינויים';
-  show('scrForm'); scrollTo(0, 0); $('pName').focus();
+  show('scrForm'); scrollTo(0, 0); (m === 'new' && !data.sku ? $('pSku') : $('pName')).focus();
 }
+// The SKU of a new product is checked live while typing it, so a SKU that already exists can't be created twice.
+async function checkNewSku() {
+  const sku = $('pSku').value.trim(); skuOk = false;
+  if (!sku) { msg('pSkuMsg', ''); return false; }
+  msg('pSkuMsg', 'בודק בפורטל…');
+  try {
+    if (!Portal.loadIndex().complete && !await connectAndIndex()) { msg('pSkuMsg', NOT_READY, 'err'); return false; }
+    await Portal.ensureSession();
+    const same = p => p && (Portal.norm(p.sku) === Portal.norm(sku) || Portal.norm(p.sku2) === Portal.norm(sku));
+    let hit = Portal.findSku(sku); let p = hit ? await Portal.refreshOne(hit.id) : null;
+    if (!same(p)) { await Portal.updateIndex(null, 'quick'); hit = Portal.findSku(sku); p = hit ? await Portal.refreshOne(hit.id) : null; }
+    if ($('pSku').value.trim() !== sku) return false;
+    if (same(p)) {
+      $('pSkuMsg').className = 'msg err';
+      $('pSkuMsg').innerHTML = `המק"ט הזה כבר קיים באתר: ${esc(p.name)}.<button type="button" class="btn small" id="btnGoEdit">מעבר לעריכה</button>`;
+      $('btnGoEdit').onclick = () => { current = p; $('sku').value = sku; openForm('edit', { ...p }); };
+      return false;
+    }
+    skuOk = true; msg('pSkuMsg', `המק"ט עוד לא קיים באתר (נבדקו ${Portal.loadIndex().count} מוצרים)`, 'ok'); renderPreview(); return true;
+  } catch (err) { msg('pSkuMsg', errText(err), 'err'); return false; }
+}
+$('pSku').addEventListener('change', checkNewSku);
+$('pSku').addEventListener('input', () => { skuOk = false; renderPreview(); });
 function renderCats() {
   $('cats').innerHTML = cats.map(c => `<button type="button" role="radio" aria-checked="${c.value === catValue}" data-v="${esc(c.value)}">${esc(c.text)}</button>`).join('');
   $('cats').querySelectorAll('button').forEach(b => b.onclick = () => { catValue = b.dataset.v; renderCats(); renderPreview(); });
 }
 function renderThumbs() {
-  const items = files.map((f, i) => `<div class="thumb"><div class="img" style="background-image:url('${f.url}')"><button type="button" class="x" data-i="${i}" aria-label="הסרת תמונה ${i + 1}">×</button></div><span class="${f.shrunk ? 'warn' : 'okk'}">${f.shrunk ? 'הוקטנה ל־' : ''}${Math.round(f.file.size / 1024)}KB${i === 0 ? ' · ראשית' : ''}</span></div>`);
-  if (files.length < 6) items.push('<button type="button" class="addpic" id="btnAddPic"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>הוספת תמונות</button>');
+  const items = [];
+  slots.forEach((x, i) => {
+    const img = x.preview || x.url; if (!img) return;
+    const label = x.file ? `<span class="new">${x.url ? 'תחליף את התמונה' : 'חדשה'} · ${x.shrunk ? 'הוקטנה ל־' : ''}${Math.round(x.file.size / 1024)}KB</span>` : `<span class="slot">${i === 0 ? 'תמונה ראשית' : 'תמונה ' + (i + 1)}</span>`;
+    items.push(`<div class="thumb"><div class="img" data-s="${i}" title="לחיצה מחליפה את התמונה" style="background-image:url('${img}')">${x.file ? `<button type="button" class="x" data-s="${i}" aria-label="ביטול התמונה החדשה">×</button>` : ''}</div>${label}</div>`);
+  });
+  if (slots.some(x => !x.url && !x.file)) items.push('<button type="button" class="addpic" id="btnAddPic"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>הוספת תמונות</button>');
   $('thumbs').innerHTML = items.join('');
-  $('thumbs').querySelectorAll('.x').forEach(b => b.onclick = () => { files.splice(+b.dataset.i, 1); renderThumbs(); renderPreview(); });
-  const add = $('btnAddPic'); if (add) add.onclick = () => $('files').click();
+  $('thumbs').querySelectorAll('.x').forEach(b => b.onclick = e => { e.stopPropagation(); const x = slots[+b.dataset.s]; x.file = null; x.preview = ''; renderThumbs(); renderPreview(); });
+  $('thumbs').querySelectorAll('.img').forEach(d => d.onclick = () => { replaceSlot = +d.dataset.s + 1; $('files').multiple = false; $('files').click(); });
+  const add = $('btnAddPic'); if (add) add.onclick = () => { replaceSlot = 0; $('files').multiple = true; $('files').click(); };
 }
 $('files').onchange = async () => {
-  const picked = [...$('files').files].slice(0, 6 - files.length); $('files').value = '';
+  let picked = [...$('files').files]; $('files').value = '';
   if (!picked.length) return;
+  const targets = replaceSlot ? [replaceSlot - 1] : slots.map((x, i) => (!x.url && !x.file) ? i : -1).filter(i => i >= 0);
+  picked = picked.slice(0, targets.length);
   busy(true, 'מקטין תמונות…');
-  for (const f of picked) {
-    try { const out = await Images.shrink(f); files.push({ file: out, url: URL.createObjectURL(out), shrunk: out !== f }); }
-    catch { toast(`לא הצלחתי להשתמש בתמונה ${f.name}`); }
+  for (let k = 0; k < picked.length; k++) {
+    try { const out = await Images.shrink(picked[k]); const x = slots[targets[k]]; x.file = out; x.preview = URL.createObjectURL(out); x.shrunk = out !== picked[k]; }
+    catch { toast(`לא הצלחתי להשתמש בתמונה ${picked[k].name}`); }
   }
-  busy(false); renderThumbs(); renderPreview();
+  replaceSlot = 0; busy(false); renderThumbs(); renderPreview();
 };
+const uploadsList = () => slots.map((x, i) => x.file ? { slot: i + 1, file: x.file } : null).filter(Boolean);
 function renderPreview() {
-  const pic = files[0]?.url || (mode === 'edit' ? current?.pics?.[0] : '');
+  const pic = slots[0]?.preview || slots[0]?.url || slots.find(x => x.preview || x.url)?.preview || slots.find(x => x.url)?.url || '';
   $('pvPic').style.backgroundImage = pic ? `url("${pic}")` : ''; $('pvPic').textContent = pic ? '' : 'התמונה הראשית';
   $('pvName').textContent = $('pName').value.trim() || 'שם המוצר';
   const price = $('pPrice').value.trim(), sale = $('pSale').value.trim();
   $('pvPrice').innerHTML = sale ? `${esc(sale)} ₪<s>${esc(price)} ₪</s>` : price ? `${esc(price)} ₪` : '';
   $('pvCat').textContent = (cats.find(c => c.value === catValue) || {}).text || '';
-  $('pvSku').textContent = `מק"ט ${$('sku').value.trim()}`;
+  $('pvSku').textContent = `מק"ט ${mode === 'new' ? $('pSku').value.trim() : (current?.sku || '')}`;
   $('pvDesc').textContent = $('pDesc').value.trim();
 }
 ['pName', 'pPrice', 'pSale', 'pDesc'].forEach(id => $(id).addEventListener('input', renderPreview));
@@ -282,7 +330,8 @@ $('btnEdit').onclick = () => openForm('edit', { ...current });
 function readForm() {
   const num = v => v.trim().replace(',', '.');
   const price = num($('pPrice').value), sale = num($('pSale').value);
-  const f = { sku: $('sku').value.trim(), name: $('pName').value.trim(), category: catValue, price, active: $('pActive').checked };
+  const f = { sku: mode === 'new' ? $('pSku').value.trim() : (current?.sku || ''), name: $('pName').value.trim(), category: catValue, price, active: $('pActive').checked };
+  if (mode === 'new' && !f.sku) return [null, 'צריך להקליד מק"ט'];
   if (!f.name) return [null, 'צריך לכתוב שם למוצר'];
   if (!catValue) return [null, 'צריך לבחור קטגוריה'];
   if (!/^\d+(\.\d{1,2})?$/.test(price)) return [null, 'המחיר צריך להיות מספר, למשל 89 או 89.90'];
@@ -291,13 +340,14 @@ function readForm() {
   f.sale = sale || (mode === 'edit' && Number(current?.sale) > 0 ? '' : null);
   const desc = $('pDesc').value.trim();
   f.description = mode === 'edit' ? (desc === (current?.descText || '') ? null : desc) : (desc || null);
-  if (mode === 'new' && !files.length) return [null, 'צריך לפחות תמונה אחת'];
+  if (mode === 'new' && !uploadsList().length) return [null, 'צריך לפחות תמונה אחת'];
   return [f, null];
 }
 
 $('btnPublish').onclick = async () => {
   const [f, problem] = readForm();
   if (problem) { toast(problem); return; }
+  if (mode === 'new' && !skuOk && !await checkNewSku()) { toast('צריך מק"ט שעוד לא קיים באתר'); return; }
   const ok = await ask(mode === 'new' ? `לפרסם את "${f.name}" באתר${f.active ? '' : ' (מוסתר)'}?` : `לשמור את השינויים ב"${f.name}"?`);
   if (!ok) return;
   busy(true, mode === 'new' ? 'מפרסם באתר…' : 'שומר את השינויים…');
@@ -307,20 +357,20 @@ $('btnPublish').onclick = async () => {
       await Portal.updateIndex(null, 'quick');
       if (!Portal.loadIndex().complete) throw new Error('INDEX_NOT_READY');
       if (Portal.findSku(f.sku)) throw Object.assign(new Error('DUP'), {});
-      info = await Portal.createProduct(f, files.map(x => x.file));
+      info = await Portal.createProduct(f, uploadsList());
     } else {
-      info = await Portal.editProduct(current.id, f, files.map(x => x.file));
+      info = await Portal.editProduct(current.id, f, uploadsList());
     }
     if (!info || info.name !== f.name || Number(info.price) !== Number(f.price)) throw new Error('PORTAL_ERROR');
     current = info;
-    recent(`${info.name} · ${mode === 'new' ? 'נוסף' : 'עודכן'}`);
+    recent(`${info.name} · ${mode === 'new' ? 'נוסף' : 'עודכן'}`, info.sku);
     show('scrHome'); renderFound();
     msg('skuMsg', mode === 'new' ? 'המוצר פורסם באתר' : 'השינויים נשמרו', 'ok');
   } catch (err) {
     toast(err.message === 'DUP' ? 'המק"ט הזה כבר קיים באתר, אז לא יצרתי מוצר חדש' : errText(err));
   } finally { busy(false); }
 };
-$('btnNew').onclick = () => { $('sku').focus(); msg('skuMsg', 'מקלידים קודם את המק"ט של המוצר החדש, ואז "בדיקה".'); };
+$('btnNew').onclick = () => { $('found').classList.add('off'); openForm('new', { sku: $('sku').value.trim() && !current ? $('sku').value.trim() : '' }).then(() => { if ($('pSku').value) checkNewSku(); }); };
 
 start();
 Bridge.call('updateInfo').then(u => { if (u && u.newer) { $('updateBar').classList.remove('off'); $('btnUpdate').onclick = () => Bridge.call('openDownload').catch(() => {}); } }).catch(() => {});

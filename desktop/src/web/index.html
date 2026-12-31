@@ -93,7 +93,7 @@
         <article id="found" class="card result off">
           <div class="row gap8"><span class="chip blue">המק"ט כבר קיים באתר</span><span class="muted" id="fId"></span></div>
           <div class="prod">
-            <div class="pic" id="fPic"></div>
+            <div class="picwrap"><div class="pic" id="fPic"></div><div class="fthumbs" id="fThumbs"></div></div>
             <div class="pinfo">
               <h2 id="fName"></h2>
               <div class="price" id="fPrice"></div>
@@ -111,10 +111,10 @@
       <aside class="side">
         <button class="newtile" id="btnNew">
           <span class="plus" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>
-          <span><b>מוצר חדש</b><small>מתחילים ממק"ט שעוד לא קיים</small></span>
+          <span><b>מוצר חדש</b><small>פותח טופס ריק, ובודק את המק"ט תוך כדי</small></span>
         </button>
         <div class="card">
-          <h3>פעולות אחרונות</h3>
+          <h3>פעולות אחרונות במחשב הזה</h3>
           <ul id="recent" class="recent"></ul>
         </div>
       </aside>
@@ -129,6 +129,12 @@
     </div>
     <div class="grid2">
       <form id="prodForm" class="stack" novalidate>
+        <div class="card" id="skuCard">
+          <h2>מק"ט</h2>
+          <label class="sr" for="pSku">מק"ט</label>
+          <input id="pSku" autocomplete="off" placeholder='מק"ט של המוצר החדש'>
+          <p class="msg" id="pSkuMsg"></p>
+        </div>
         <div class="card">
           <div class="row between wrap"><h2>תמונות</h2><span class="muted">עד 6. אני מקטין כל תמונה מתחת ל־300KB</span></div>
           <div class="thumbs" id="thumbs"></div>
@@ -167,6 +173,7 @@
     </div>
   </section>
 </main>
+<footer class="ver" id="verLine"></footer>
 
 <!-- Busy -->
 <div id="busy" class="busy off" role="status" aria-live="polite"><div class="busybox"><div class="spinner"></div><div id="busyText">רגע…</div><div class="bar2"><div id="busyBar"></div></div></div></div>
