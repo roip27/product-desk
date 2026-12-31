@@ -22,8 +22,11 @@ VIAddVersionKey "CompanyName" "roip27"
 VIAddVersionKey "LegalCopyright" "roip27"
 
 !include "MUI2.nsh"
-!define MUI_ICON "icon.ico"
-!define MUI_UNICON "icon.ico"
+!ifndef ICON
+  !define ICON "icon.ico"
+!endif
+!define MUI_ICON "${ICON}"
+!define MUI_UNICON "${ICON}"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APPEXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "לפתוח את התוכנה עכשיו"
 !insertmacro MUI_PAGE_INSTFILES

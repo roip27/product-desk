@@ -1,4 +1,6 @@
 node_modules/
 dist/
 src/config.json
+src/brand/
+brand/
 test/shot.png

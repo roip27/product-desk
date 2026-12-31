@@ -9,7 +9,7 @@ exports.default = async ctx => {
   const res = ResEdit.NtExecutableResource.from(ResEdit.NtExecutable.from(data, { ignoreCert: true }));
   const pe = ResEdit.NtExecutable.from(data, { ignoreCert: true });
   const r = ResEdit.NtExecutableResource.from(pe);
-  const ico = ResEdit.Data.IconFile.from(fs.readFileSync(path.join(__dirname, '..', 'build', 'icon.ico')));
+  const ico = ResEdit.Data.IconFile.from(fs.readFileSync(process.env.PD_ICON || path.join(__dirname, '..', 'build', 'icon.ico')));
   const groups = ResEdit.Resource.IconGroupEntry.fromEntries(r.entries);
   const lang = groups[0]?.lang ?? 1033; const id = groups[0]?.id ?? 1;
   ResEdit.Resource.IconGroupEntry.replaceIconsForResource(r.entries, id, lang, ico.icons.map(i => i.data));

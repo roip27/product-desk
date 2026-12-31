@@ -18,7 +18,8 @@ const GATE = ['gateuser', 'gatepw'], FORM = ['שלום', 'סיסמה 1'];
 const products = {
   1: { name: 'בובה כחולה', sku: 'A-100', price: '89', sale: '', cat: '2', active: 'כן', desc: '<p>בובה רכה</p>' },
   2: { name: 'פאזל עץ', sku: 'B-200', price: '45', sale: '39', cat: '3', active: 'לא', desc: '' },
-  4: { name: 'כדור', sku: 'C-300', price: '20', sale: '', cat: '4', active: 'כן', desc: '' }
+  4: { name: 'כדור', sku: 'C-300', price: '20', sale: '', cat: '4', active: 'כן', desc: '' },
+  100: { name: 'סקוצ׳י', sku: 'Z-999', price: '15', sale: '', cat: '4', active: 'כן', desc: '' }
 };
 const cats = { 2: 'בובות', 3: 'פאזלים', 4: 'מים וכדורים' };
 const log = [];
@@ -83,7 +84,7 @@ const server = http.createServer(async (req, res) => {
   const pg = u.searchParams.get('page');
   if (u.pathname === '/mgmt/' && !pg) return send(200, page('home', '<h1>ברוכים הבאים</h1>'));
   if (pg === 'products') {
-    const rows = Object.keys(products).map(id => `<tr><td>${id}</td><td>${products[id].name}</td><td><a href="?page=edit_product&p_id=${id}">ערוך</a></td><td><a href="#" onclick="delete_product('${id}')">מחק</a></td></tr>`).join('');
+    const rows = Object.keys(products).filter(id => +id <= 2).map(id => `<tr><td>${id}</td><td>${products[id].name}</td><td><a href="?page=edit_product&p_id=${id}">ערוך</a></td><td><a href="#" onclick="delete_product('${id}')">מחק</a></td></tr>`).join('');
     return send(200, page('products', `<table id="contact_table">${rows}</table><script>function delete_product(id){ if(confirm('בטוח?')){ fetch('/mgmt/products/delete.php?id='+id); } }</script>`));
   }
   if (pg === 'edit_product') { const id = +u.searchParams.get('p_id'); const p = products[id]; return send(200, page('edit', p ? productForm('/mgmt/products/edit_product_function.php', p, id) + picForms(id) : 'לא נמצא')); }

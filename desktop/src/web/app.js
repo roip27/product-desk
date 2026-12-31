@@ -1,4 +1,5 @@
 'use strict';
+window.PD_WEB_VERSION = '1.1.0';
 {
 const $ = id => document.getElementById(id);
 const screens = ['scrHelper', 'scrPhone', 'scrSettings', 'scrHome', 'scrForm'];
@@ -17,7 +18,9 @@ const ERR = {
   NOT_CREATED: 'הפורטל לא יצר את המוצר. שום דבר לא השתנה באתר.',
   SKU_MISMATCH: 'נוצר מוצר, אבל המק"ט שלו לא תואם. כדאי לבדוק אותו במסך הבית.',
   NO_DELETE: 'לא מצאתי בפורטל את פעולת המחיקה, והמוצר לא נמחק.',
-  STILL_THERE: 'המוצר עדיין קיים בפורטל, המחיקה לא עברה.'
+  STILL_THERE: 'המוצר עדיין קיים בפורטל, המחיקה לא עברה.',
+  INDEX_NOT_READY: 'רשימת המק"טים עוד לא מוכנה, ולכן לא יצרתי מוצר חדש.',
+  SESSION_LOST: 'החיבור לפורטל נפל. כדאי לנסות שוב.'
 };
 const errText = e => ERR[e?.message] || 'משהו לא הצליח. כדאי לנסות שוב.';
 
@@ -56,6 +59,7 @@ async function start() {
   try { const r = await Bridge.call('ping'); helperOk = true; hasCreds = r.hasCreds; }
   catch { helperOk = false; }
   if (!helperOk) { setConn('bad', 'לא מחובר'); show('scrHelper'); return; }
+  Bridge.call('brand').then(b => { if (b && b.logo) { const el = document.querySelector('.top .logo'); el.innerHTML = ''; const img = new Image(); img.src = b.logo; img.alt = ''; el.appendChild(img); el.classList.add('img'); } }).catch(() => {});
   try { const c = await Portal.init(); if (c.shopName) { $('shopName').textContent = c.shopName; document.title = c.shopName + ' · ניהול מוצרים'; } } catch {}
   if (!hasCreds) { setConn('bad', 'חסרים פרטי כניסה'); openSettings(); return; }
   show('scrHome'); $('sku').focus();
@@ -69,19 +73,20 @@ async function connectAndIndex(full = false) {
     setConn('ok', 'מחובר לפורטל');
   } catch (e) { setConn('bad', 'לא מחובר'); msg('skuMsg', errText(e), 'err'); return false; }
   const ix = Portal.loadIndex();
-  const first = full || !ix.scannedTo;
+  const first = full || !ix.complete;
   try {
     if (first) busy(true, 'בונה רשימה של כל המק"טים מהפורטל. בפעם הראשונה זה לוקח כמה דקות.', 0);
     await Portal.updateIndex((d, t) => { if (first) busy(true, `בונה רשימת מק"טים… ${d} מתוך ${t}`, t ? d / t * 100 : 100); }, full);
-  } catch (e) { msg('skuMsg', errText(e), 'err'); }
-  finally { busy(false); showIndexInfo(); }
-  return true;
+  } catch (e) { msg('skuMsg', errText(e), 'err'); busy(false); showIndexInfo(); return false; }
+  busy(false); showIndexInfo();
+  return Portal.loadIndex().complete;
 }
 function showIndexInfo() {
   const ix = Portal.loadIndex(); const n = Object.keys(ix.items).length;
   const when = ix.updatedAt ? new Date(ix.updatedAt).toLocaleString('he-IL', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
-  $('indexInfo').innerHTML = n ? `<span>${n} מוצרים ברשימה</span><span>עודכן ${esc(when)}</span><button type="button" id="btnReindex">רענון מלא</button>` : '';
+  $('indexInfo').innerHTML = (n ? `<span>${n} מוצרים ברשימה</span><span>עודכן ${esc(when)}</span><button type="button" id="btnReindex">רענון מלא</button>` : '<span>רשימת המק"טים עוד לא מוכנה</span>') + '<button type="button" id="btnDiagHome">בדיקת חיבור</button>';
   const b = $('btnReindex'); if (b) b.onclick = () => connectAndIndex(true);
+  $('btnDiagHome').onclick = () => { openSettings(); runDiag(); };
 }
 
 $('btnRecheck').onclick = start;
@@ -121,7 +126,21 @@ $('btnForget').onclick = async () => {
   catch (err) { msg('credMsg', errText(err), 'err'); }
 };
 
+// ---------- connection check ----------
+let diagExtra = '';
+async function runDiag() {
+  $('diagBox').classList.remove('off'); $('diagOut').textContent = 'בודק את החיבור לפורטל…'; $('btnDiagSave').disabled = true;
+  try { const r = await Portal.diagnose(); $('diagOut').textContent = r.text; diagExtra = r.extra; }
+  catch (e) { $('diagOut').textContent = 'הבדיקה נעצרה: ' + (e.message || e); }
+  $('btnDiagSave').disabled = false;
+}
+$('btnDiag').onclick = runDiag;
+$('btnDiagSave').onclick = async () => {
+  try { const r = await Bridge.call('saveDiag', { text: $('diagOut').textContent + '\n\n' + diagExtra }); if (r.saved) toast('הקובץ נשמר בשולחן העבודה'); } catch { toast('לא הצלחתי לשמור את הקובץ'); }
+};
+
 // ---------- SKU check ----------
+const NOT_READY = 'רשימת המק"טים עוד לא מוכנה, אז אי אפשר לדעת אם המוצר קיים. כדאי ללחוץ "בדיקת חיבור" ולשלוח לי צילום של התוצאה.';
 let current = null;
 $('skuForm').onsubmit = async e => {
   e.preventDefault();
@@ -130,11 +149,13 @@ $('skuForm').onsubmit = async e => {
   if (!sku) { msg('skuMsg', 'צריך להקליד מק"ט', 'err'); return; }
   msg('skuMsg', 'בודק…');
   try {
-    if (!Portal.loadIndex().scannedTo) await connectAndIndex();
-    else await Portal.updateIndex(null).catch(() => {});
+    if (!Portal.loadIndex().complete) { if (!await connectAndIndex()) { if (!$('skuMsg').classList.contains('err')) msg('skuMsg', NOT_READY, 'err'); return; } }
+    else await Portal.updateIndex(null);
+    const ix = Portal.loadIndex();
+    if (!ix.complete) { msg('skuMsg', NOT_READY, 'err'); return; }
     const hit = Portal.findSku(sku);
     if (!hit) {
-      msg('skuMsg', `מק"ט ${sku} עוד לא קיים באתר. אפשר ליצור מוצר חדש.`, 'ok');
+      msg('skuMsg', `מק"ט ${sku} לא נמצא בין ${ix.count} המוצרים באתר. אפשר ליצור מוצר חדש.`, 'ok');
       openForm('new', { sku }); return;
     }
     current = await Portal.refreshOne(hit.id) || hit;
@@ -264,7 +285,8 @@ $('btnPublish').onclick = async () => {
   try {
     let info;
     if (mode === 'new') {
-      await Portal.updateIndex(null).catch(() => {});
+      await Portal.updateIndex(null);
+      if (!Portal.loadIndex().complete) throw new Error('INDEX_NOT_READY');
       if (Portal.findSku(f.sku)) throw Object.assign(new Error('DUP'), {});
       info = await Portal.createProduct(f, files.map(x => x.file));
     } else {

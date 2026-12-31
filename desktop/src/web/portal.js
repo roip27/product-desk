@@ -5,7 +5,7 @@ let PORTAL = '', MGMT = '', SITE = '';
 
 const Portal = (() => {
   let charset = 'utf-8';
-  const idbKey = 'pd-sku-index';
+  const idbKey = 'pd-sku-index-v2';
   async function init() { const c = await Bridge.call('config'); PORTAL = c.portal; MGMT = c.mgmt; SITE = c.site; return c; }
 
   async function get(url) {
@@ -92,6 +92,7 @@ const Portal = (() => {
     return {
       id, name,
       sku: (v('product_part_number')?.value || '').trim(),
+      sku2: (v('product_internal_part_number')?.value || '').trim(),
       price: v('product_shop_price')?.value || '',
       sale: v('product_club_price')?.value || '',
       category: sel('product_category'),
@@ -104,13 +105,24 @@ const Portal = (() => {
     const page = await getLogged(`${MGMT}?page=edit_product&p_id=${id}`);
     return { info: parseEdit(page.doc, id), page };
   }
-  async function maxProductId() {
-    const p = await getLogged(`${MGMT}?page=products`);
-    let max = 0;
-    for (const a of p.doc.querySelectorAll('a[href*="p_id="]')) { const m = a.getAttribute('href').match(/p_id=(\d+)/); if (m) max = Math.max(max, +m[1]); }
-    for (const el of p.doc.querySelectorAll('[onclick*="delete_product"]')) { const m = el.getAttribute('onclick').match(/delete_product\('?(\d+)/); if (m) max = Math.max(max, +m[1]); }
-    return max;
+  function idsIn(doc) {
+    const ids = new Set();
+    for (const a of doc.querySelectorAll('a[href*="p_id="]')) { const m = a.getAttribute('href').match(/p_id=(\d+)/); if (m) ids.add(+m[1]); }
+    for (const el of doc.querySelectorAll('[onclick*="p_id="],[onclick*="delete_product"]')) { const o = el.getAttribute('onclick'); for (const m of o.matchAll(/(?:p_id=|delete_product\(\s*['"]?)(\d+)/g)) ids.add(+m[1]); }
+    return ids;
   }
+  // The products list may be built by the page's own scripts, so it is read both as sent and as shown.
+  async function listIds() {
+    const out = { static: 0, rendered: 0, ids: new Set() };
+    try { const p = await getLogged(`${MGMT}?page=products`); const s = idsIn(p.doc); out.static = s.size; s.forEach(i => out.ids.add(i)); } catch (e) { if (e.message === 'SESSION') throw e; }
+    try {
+      const r = await Bridge.call('rendered', { url: `${MGMT}?page=products` });
+      const s = idsIn(new DOMParser().parseFromString(r.html, 'text/html')); out.rendered = s.size; s.forEach(i => out.ids.add(i));
+    } catch {}
+    out.max = out.ids.size ? Math.max(...out.ids) : 0;
+    return out;
+  }
+  async function maxProductId() { return (await listIds()).max; }
   async function categories() {
     const p = await getLogged(`${MGMT}?page=new_product`);
     const s = p.doc.querySelector('[name="product_category"]');
@@ -119,33 +131,46 @@ const Portal = (() => {
 
   // ---- SKU index, kept in this browser ----
   const norm = s => String(s || '').trim().toLowerCase();
-  function loadIndex() { try { return JSON.parse(localStorage.getItem(idbKey)) || { items: {}, scannedTo: 0 }; } catch { return { items: {}, scannedTo: 0 }; } }
-  function saveIndex(ix) { try { localStorage.setItem(idbKey, JSON.stringify(ix)); } catch {} }
+  const emptyIndex = () => ({ items: {}, scannedTo: 0, maxKnown: 0, complete: false, count: 0 });
+  function loadIndex() { try { return { ...emptyIndex(), ...JSON.parse(localStorage.getItem(idbKey)) }; } catch { return emptyIndex(); } }
+  function saveIndex(ix) { ix.count = new Set(Object.values(ix.items).map(i => i.id)).size; try { localStorage.setItem(idbKey, JSON.stringify(ix)); } catch {} }
   function putInfo(ix, id, info) {
     for (const k of Object.keys(ix.items)) if (ix.items[k].id === id) delete ix.items[k];
-    if (info) ix.items[norm(info.sku || ('#' + id))] = info;
+    if (info) {
+      ix.items[norm(info.sku || ('#' + id))] = info;
+      if (info.sku2 && norm(info.sku2) !== norm(info.sku)) ix.items[norm(info.sku2)] = info;
+      ix.maxKnown = Math.max(ix.maxKnown || 0, id);
+    }
   }
+  // Reads every product page by number. It keeps going past the last product it knows,
+  // and stops only after a long run of numbers with no product, so a short list page can't hide products.
+  const GAP = 150;
   async function updateIndex(onProgress, full = false) {
-    const ix = full ? { items: {}, scannedTo: 0 } : loadIndex();
-    const max = await maxProductId();
-    const ids = []; for (let i = (ix.scannedTo || 0) + 1; i <= max; i++) ids.push(i);
-    const total = ids.length; let done = 0;
+    const ix = full ? emptyIndex() : loadIndex();
+    const list = await listIds();
+    const start = (ix.scannedTo || 0) + 1; let next = start;
+    const gap = ix.complete ? 25 : GAP;
+    const frontier = () => Math.max(list.max, ix.maxKnown || 0, ix.scannedTo || 0) + gap;
+    let done = 0;
     const worker = async () => {
-      while (ids.length) {
-        const id = ids.shift();
+      while (next <= frontier()) {
+        const id = next++;
         try { const { info } = await readProduct(id); putInfo(ix, id, info); }
-        catch (e) { if (e.message === 'SESSION' || e.message === 'NO_HELPER') throw e; }
-        done++; onProgress && onProgress(done, total);
+        catch (e) { if (e.message === 'SESSION' || e.message === 'NO_HELPER' || e.message === 'NO_NET') throw e; }
+        done++; onProgress && onProgress(done, Math.max(done, frontier() - start + 1));
         if (done % 25 === 0) saveIndex(ix);
       }
     };
     await Promise.all([worker(), worker(), worker()]);
-    ix.scannedTo = Math.max(ix.scannedTo || 0, max); ix.updatedAt = Date.now();
+    ix.scannedTo = Math.max(ix.maxKnown || 0, list.max);
+    saveIndex(ix);
+    ix.complete = ix.count > 0;
+    ix.updatedAt = Date.now();
     saveIndex(ix); return ix;
   }
   async function refreshOne(id) {
     const ix = loadIndex(); const { info } = await readProduct(id);
-    putInfo(ix, id, info); ix.scannedTo = Math.max(ix.scannedTo || 0, id); saveIndex(ix); return info;
+    putInfo(ix, id, info); saveIndex(ix); return info;
   }
   function findSku(sku) { return loadIndex().items[norm(sku)] || null; }
 
@@ -194,17 +219,28 @@ const Portal = (() => {
     return refreshOne(id);
   }
   async function createProduct(fields, files) {
-    const before = await maxProductId();
+    const ix = loadIndex();
+    if (!ix.complete) throw new Error('INDEX_NOT_READY');
+    const before = Math.max(ix.maxKnown || 0, ix.scannedTo || 0);
     const page = await getLogged(`${MGMT}?page=new_product`);
     const form = [...page.doc.forms].find(f => /new_product_function/.test(f.getAttribute('action') || ''));
     if (!form) throw new Error('NO_FORM');
     const pairs = serialize(form); applyFields(pairs, form, fields);
-    await post(page.doc, form, pairs);
-    const after = await maxProductId();
-    if (after <= before) throw new Error('NOT_CREATED');
-    let info = await refreshOne(after);
-    if (!info || norm(info.sku) !== norm(fields.sku)) throw new Error('SKU_MISMATCH');
-    if (files?.length) { await uploadPictures(after, files); info = await refreshOne(after); }
+    const r = await post(page.doc, form, pairs);
+    // Find the new product: from the page the portal sent back, or by checking the next numbers.
+    let id = +((r.url || '').match(/p_id=(\d+)/) || [])[1] || 0;
+    let info = null;
+    if (id) info = await refreshOne(id);
+    if (!info || norm(info.sku) !== norm(fields.sku)) {
+      info = null;
+      for (let i = before + 1; i <= before + 40 && !info; i++) {
+        const { info: x } = await readProduct(i);
+        if (x && norm(x.sku) === norm(fields.sku)) { id = i; info = x; }
+      }
+      if (!info) throw new Error('NOT_CREATED');
+      const ix2 = loadIndex(); putInfo(ix2, id, info); ix2.scannedTo = Math.max(ix2.scannedTo, id); saveIndex(ix2);
+    }
+    if (files?.length) { await uploadPictures(id, files); info = await refreshOne(id); }
     return info;
   }
   async function deleteProduct(id) {
@@ -219,5 +255,45 @@ const Portal = (() => {
     const slug = t => encodeURIComponent(String(t || '').trim().replace(/\s/g, '-'));
     return `${SITE}product-p-${info.id}/${slug(info.name)}/${slug(info.category)}.html`;
   }
-  return { init, ensureSession, categories, updateIndex, loadIndex, findSku, refreshOne, editProduct, createProduct, deleteProduct, siteLink, norm };
+  // A readable check of each step, for a screenshot. Holds no passwords.
+  async function diagnose() {
+    const L = [], X = [];
+    const line = (ok, t) => L.push((ok === true ? '✓ ' : ok === false ? '✗ ' : '• ') + t);
+    try { const v = await Bridge.call('ping'); line(null, `גרסת התוכנה ${v.version} · גרסת המסכים ${window.PD_WEB_VERSION || '?'}${location.protocol === 'file:' ? ' (עותק מקומי)' : ''}`); } catch { line(false, 'אין חיבור בין המסכים לחלק שמתחבר לפורטל'); return { text: L.join('\n'), extra: '' }; }
+    let home;
+    try { home = await get(MGMT); line(home.loggedIn, `דף הבית של הפורטל: קוד ${home.status}, ${home.loggedIn ? 'מחובר' : 'לא מחובר'}, קידוד ${home.charset}`); }
+    catch (e) { line(false, 'דף הבית של הפורטל לא נפתח: ' + e.message); }
+    if (!home?.loggedIn) {
+      try { const r = await Bridge.call('login'); line(r.ok, r.ok ? 'כניסה עם הפרטים השמורים הצליחה' : r.reason === 'gate' ? 'הכניסה הראשונה (החלון הקופץ) נכשלה' : r.reason === 'no-creds' ? 'אין פרטי כניסה שמורים' : 'הכניסה השנייה (הטופס) נכשלה'); }
+      catch (e) { line(false, 'הכניסה נכשלה: ' + e.message); }
+    }
+    let sampleId = 0;
+    try {
+      const p = await getLogged(`${MGMT}?page=products`);
+      const s = idsIn(p.doc), rows = p.doc.querySelectorAll('#contact_table tr').length;
+      line(s.size > 0, `רשימת המוצרים כפי שנשלחה: ${rows} שורות, ${s.size} מספרי מוצר${s.size ? ', הגבוה ' + Math.max(...s) : ''}`);
+      X.push('--- products table (sent) ---\n' + (p.doc.querySelector('#contact_table')?.outerHTML || p.html).slice(0, 2500));
+      if (s.size) sampleId = Math.max(...s);
+    } catch (e) { line(false, 'רשימת המוצרים לא נפתחה: ' + e.message); }
+    try {
+      const r = await Bridge.call('rendered', { url: `${MGMT}?page=products` });
+      const d = new DOMParser().parseFromString(r.html, 'text/html'); const s = idsIn(d);
+      line(s.size > 0, `רשימת המוצרים כפי שמוצגת: ${d.querySelectorAll('#contact_table tr').length} שורות, ${s.size} מספרי מוצר${s.size ? ', הגבוה ' + Math.max(...s) : ''}`);
+      X.push('--- products table (shown) ---\n' + (d.querySelector('#contact_table')?.outerHTML || '').slice(0, 2500));
+      if (s.size) sampleId = Math.max(sampleId, ...s);
+    } catch (e) { line(false, 'לא הצלחתי להציג את רשימת המוצרים: ' + e.message); }
+    if (sampleId) {
+      try {
+        const { info, page } = await readProduct(sampleId);
+        const forms = [...page.doc.forms];
+        line(!!info, `מוצר מספר ${sampleId}: ${forms.length} טפסים, ${info ? `שם "${info.name}", מק"ט "${info.sku}"${info.sku2 ? `, מק"ט פנימי "${info.sku2}"` : ''}` : 'לא הצלחתי לקרוא את פרטי המוצר'}`);
+        X.push('--- product page forms ---\n' + forms.map(f => `form action=${f.getAttribute('action')}\n  ` + [...f.elements].filter(e => e.name).map(e => `${e.name}(${e.type})`).join(', ')).join('\n'));
+        X.push('--- product page labels near SKU ---\n' + [...page.doc.querySelectorAll('td,label,span,div')].map(e => e.textContent.trim()).filter(t => /מק"?ט|מקט/.test(t) && t.length < 60).slice(0, 15).join(' | '));
+      } catch (e) { line(false, `דף מוצר ${sampleId} לא נפתח: ` + e.message); }
+    }
+    const ix = loadIndex();
+    line(ix.complete, `רשימת המק"טים במחשב: ${ix.count} מוצרים, נבדקו מספרים עד ${ix.scannedTo || 0}${ix.updatedAt ? ', עודכנה ' + new Date(ix.updatedAt).toLocaleString('he-IL') : ''}`);
+    return { text: L.join('\n'), extra: X.join('\n\n') };
+  }
+  return { diagnose, init, ensureSession, categories, updateIndex, loadIndex, findSku, refreshOne, editProduct, createProduct, deleteProduct, siteLink, norm };
 })();

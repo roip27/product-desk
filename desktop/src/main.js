@@ -1,7 +1,7 @@
 // Desktop program for managing store products.
 // The window shows the app; this file is the only part that talks to the store portal.
 'use strict';
-const { app, BrowserWindow, ipcMain, session, safeStorage, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, session, safeStorage, shell, Menu, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -13,6 +13,14 @@ const CONFIG = (() => {
 const MGMT = CONFIG.mgmt || '';
 const MGMT_ORIGIN = MGMT ? new URL(MGMT).origin : '';
 const WEB_DIR = path.join(__dirname, 'web');
+// The screens and their logic load from the app's web address on every start, so fixes arrive without reinstalling.
+// If the web address can't be reached, the copy inside the program is used.
+const WEB_URL = process.env.PD_WEB_URL || 'https://roip27.github.io/product-desk/app/';
+const WEB_ORIGIN = new URL(WEB_URL).origin;
+const WEB_PATH = new URL(WEB_URL).pathname;
+const fromApp = u => { try { const x = new URL(u); if (x.protocol === 'file:') return decodeURIComponent(x.pathname).replace(/\\/g, '/').includes('/web/'); return x.origin === WEB_ORIGIN && x.pathname.startsWith(WEB_PATH); } catch { return false; } };
+const BRAND_DIR = path.join(__dirname, 'brand');
+const brandFile = n => { const f = path.join(BRAND_DIR, n); return fs.existsSync(f) ? f : null; };
 const DOWNLOAD_URL = 'https://github.com/roip27/product-desk/releases/latest/download/ProductDesk-Setup.exe';
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -126,6 +134,25 @@ const handlers = {
     return doFetch(url, { method: 'POST', body: fd });
   },
   async deleteProduct({ id }) { return deleteViaPortal(id); },
+  // A portal page as the browser shows it after its own scripts ran (read only).
+  async rendered({ url, waitMs = 2500 }) {
+    if (!allowedUrl(url)) throw new Error('blocked-url');
+    const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, javascript: true } });
+    try {
+      await w.loadURL(url);
+      await new Promise(r => setTimeout(r, Math.min(+waitMs || 2500, 8000)));
+      const html = await w.webContents.executeJavaScript('document.documentElement.outerHTML');
+      return { html, url: w.webContents.getURL() };
+    } finally { if (!w.isDestroyed()) w.destroy(); }
+  },
+  // The store's logo is kept inside the installed program only, not on the public web address.
+  async brand() { const f = brandFile('logo.png'); return { logo: f ? 'data:image/png;base64,' + fs.readFileSync(f).toString('base64') : '' }; },
+  async saveDiag({ text }) {
+    const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('desktop'), 'בדיקת-חיבור.txt'), filters: [{ name: 'Text', extensions: ['txt'] }] });
+    if (r.canceled || !r.filePath) return { saved: false };
+    fs.writeFileSync(r.filePath, '\ufeff' + String(text || '').slice(0, 200000), 'utf8');
+    return { saved: true };
+  },
   // Looks for a newer version on the download page, so the program can offer it.
   async updateInfo() {
     try {
@@ -142,8 +169,7 @@ const handlers = {
 
 ipcMain.handle('portal', async (e, msg) => {
   const from = e.senderFrame && e.senderFrame.url;
-  const ok = from && from.startsWith('file://') && decodeURIComponent(new URL(from).pathname).replace(/\\/g, '/').includes('/web/');
-  if (!ok || !msg || !handlers[msg.type]) return { error: 'not-allowed' };
+  if (!from || !fromApp(from) || (win && e.sender !== win.webContents) || !msg || !handlers[msg.type]) return { error: 'not-allowed' };
   try { return { data: await handlers[msg.type](msg) }; }
   catch (err) { return { error: String(err && err.message || err) }; }
 });
@@ -154,13 +180,21 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1280, height: 880, minWidth: 380, minHeight: 600,
     title: 'ניהול מוצרים', backgroundColor: '#f3f5fb', autoHideMenuBar: true,
-    icon: path.join(__dirname, 'web', 'icons', 'icon-512.png'),
+    icon: brandFile('icon.png') || path.join(__dirname, 'web', 'icons', 'icon-512.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, spellcheck: false }
   });
-  win.loadFile(path.join(WEB_DIR, 'index.html'));
+  let fellBack = false;
+  const local = () => { if (!fellBack) { fellBack = true; win.loadFile(path.join(WEB_DIR, 'index.html')); } };
+  win.webContents.on('did-fail-load', (ev, code, desc, url, isMain) => { if (isMain && !String(url).startsWith('file:')) local(); });
+  win.webContents.on('did-finish-load', async () => {
+    if (fellBack) return;
+    const ok = await win.webContents.executeJavaScript('typeof window.PD_WEB_VERSION === "string" && !!window.desk').catch(() => false);
+    if (!ok) local();
+  });
+  win.loadURL(WEB_URL + 'index.html?t=' + Date.now(), { extraHeaders: 'pragma: no-cache\n' }).catch(local);
   // Links (like "see the product on the site") open in the normal browser; the window never leaves the app.
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
-  win.webContents.on('will-navigate', (ev, url) => { if (!url.startsWith("file://")) { ev.preventDefault(); if (/^https:\/\//.test(url)) shell.openExternal(url); } });
+  win.webContents.on('will-navigate', (ev, url) => { if (!fromApp(url)) { ev.preventDefault(); if (/^https:\/\//.test(url)) shell.openExternal(url); } });
 }
 
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
@@ -169,9 +203,10 @@ app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   // The portal's first login (the browser popup) is answered with the saved details,
   // also for the hidden window that runs the delete button.
-  session.defaultSession.webRequest.onBeforeSendHeaders({ urls: [MGMT_ORIGIN ? MGMT_ORIGIN + '/*' : 'https://invalid.invalid/*'] }, (d, cb) => {
+  session.defaultSession.webRequest.onBeforeSendHeaders({ urls: [MGMT_ORIGIN ? MGMT_ORIGIN + '/*' : 'https://invalid.invalid/*', WEB_ORIGIN + '/*'] }, (d, cb) => {
     const auth = basicAuth();
     if (auth && allowedUrl(d.url) && !d.requestHeaders.Authorization) d.requestHeaders.Authorization = auth;
+    if (fromApp(d.url)) { d.requestHeaders['Cache-Control'] = 'no-cache'; d.requestHeaders.Pragma = 'no-cache'; }
     cb({ requestHeaders: d.requestHeaders });
   });
   createWindow();
