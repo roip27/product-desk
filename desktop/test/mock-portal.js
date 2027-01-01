@@ -86,7 +86,7 @@ const server = http.createServer(async (req, res) => {
   const pg = u.searchParams.get('page');
   if (u.pathname === '/mgmt/' && !pg) return send(200, page('home', '<h1>ברוכים הבאים</h1>'));
   if (pg === 'products') {
-    const rows = Object.keys(products).filter(id => +id <= 2).map(id => `<tr><td>${id}</td><td>${products[id].name}</td><td><a href="?page=edit_product&p_id=${id}">ערוך</a></td><td><a href="#" onclick="delete_product('${id}')">מחק</a></td></tr>`).join('');
+    const rows = Object.keys(products).filter(id => +id <= 2).map(id => `<tr><td>${id}</td><td>${(products[id].pics||[]).length ? `<img src="/Shops/shop_1/products/${id}/${products[id].pics[0]}">` : ''}${products[id].name}</td><td><a href="?page=edit_product&p_id=${id}">ערוך</a></td><td><a href="#" onclick="delete_product('${id}')">מחק</a></td></tr>`).join('');
     return send(200, page('products', `<table id="contact_table">${rows}</table><script>function delete_product(id){ if(confirm('בטוח?')){ fetch('/mgmt/products/delete.php?id='+id); } }</script>`));
   }
   if (u.pathname === '/mgmt/products/delete_temp.php') { const n = +String(u.searchParams.get('p')).replace(/\D/g, ''); temp[n - 1] = undefined; log.push('temp delete #' + n); return send(200, 'ok'); }

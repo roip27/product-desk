@@ -160,6 +160,35 @@ const Portal = (() => {
     return out;
   }
   async function maxProductId() { return (await listIds()).max; }
+  // Which products have at least one picture, from the products list page (each row shows the main picture).
+  // Products the list page doesn't show are checked one by one in the portal's picture box.
+  function picsInList(doc, out) {
+    for (const tr of doc.querySelectorAll('tr')) {
+      const m = (tr.innerHTML.match(/delete_product\(\s*['"]?(\d+)/) || tr.innerHTML.match(/p_id=(\d+)/) || [])[1];
+      if (!m) continue;
+      const id = +m;
+      const has = [...tr.querySelectorAll('img')].some(i => new RegExp(`/products/${id}/`).test(i.getAttribute('src') || ''));
+      out.set(id, has || out.get(id) === true);
+    }
+  }
+  async function pictureMap(ids, onProgress) {
+    const out = new Map();
+    try { const p = await getLogged(`${MGMT}?page=products`); picsInList(p.doc, out); } catch (e) { if (e.message === 'SESSION') throw e; }
+    try { const r = await Bridge.call('rendered', { url: `${MGMT}?page=products` }); picsInList(new DOMParser().parseFromString(r.html, 'text/html'), out); } catch {}
+    const rest = ids.filter(id => !out.has(id));
+    let done = 0;
+    for (const id of rest) {
+      try { const r = await exclusive(() => readProductWithPictures(id)); out.set(id, !!(r.info && r.info.pics.length)); } catch (e) { if (e.message === 'SESSION' || e.message === 'NO_NET') throw e; }
+      done++; onProgress && onProgress(done, rest.length);
+    }
+    return out;
+  }
+  // Every product in the saved list, once each.
+  function allProducts() {
+    const seen = new Map();
+    for (const it of Object.values(loadIndex().items)) if (!seen.has(it.id)) seen.set(it.id, it);
+    return [...seen.values()].sort((a, b) => a.id - b.id);
+  }
   async function categories() {
     const p = await getLogged(`${MGMT}?page=new_product`);
     const s = p.doc.querySelector('[name="product_category"]');
@@ -364,5 +393,6 @@ const Portal = (() => {
     line(ix.complete, `רשימת המק"טים במחשב: ${ix.count} מוצרים, נבדקו מספרים עד ${ix.scannedTo || 0}${ix.updatedAt ? ', עודכנה ' + new Date(ix.updatedAt).toLocaleString('he-IL') : ''}`);
     return { text: L.join('\n'), extra: X.join('\n\n') };
   }
-  return { needsFull, diagnose, init, ensureSession, categories, updateIndex, loadIndex, findSku, refreshOne, editProduct, createProduct, deleteProduct, siteLink, norm };
+  const readLive = readProduct;
+  return { readLive, pictureMap, allProducts, needsFull, diagnose, init, ensureSession, categories, updateIndex, loadIndex, findSku, refreshOne, editProduct, createProduct, deleteProduct, siteLink, norm };
 })();
