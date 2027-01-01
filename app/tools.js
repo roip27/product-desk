@@ -207,6 +207,7 @@ async function publishPrices() {
 const PICS_KEY = 'pd-pics-v1';
 const picsSaved = () => { try { const o = JSON.parse(localStorage.getItem(PICS_KEY)); return o && o.map ? { at: o.at, map: new Map(o.map) } : null; } catch { return null; } };
 let M = { filter: 'all' };
+const unfinished = p => !String(p.sku || '').trim() && !(Number(p.price) > 0);
 const noCat = p => !p.category || /בחר|ללא קטגוריה/.test(p.category);
 const noDesc = p => !String(p.descText || '').replace(/\s/g, '');
 async function openMissing() {
@@ -226,20 +227,21 @@ async function checkPics() {
 }
 function renderMissing() {
   const saved = picsSaved(); const pics = saved ? saved.map : new Map();
-  const all = Portal.allProducts().map(p => ({ ...p, noPic: pics.has(p.id) ? !pics.get(p.id) : null, noDesc: noDesc(p), noCat: noCat(p) }));
-  const lists = { pic: all.filter(p => p.noPic === true), desc: all.filter(p => p.noDesc), cat: all.filter(p => p.noCat) };
+  const every = Portal.allProducts().map(p => ({ ...p, noPic: pics.has(p.id) ? !pics.get(p.id) : null, noDesc: noDesc(p), noCat: noCat(p), unf: unfinished(p) }));
+  const all = every.filter(p => !p.unf);
+  const lists = { pic: all.filter(p => p.noPic === true), desc: all.filter(p => p.noDesc), cat: all.filter(p => p.noCat), unf: every.filter(p => p.unf) };
   lists.all = all.filter(p => p.noPic === true || p.noDesc || p.noCat);
   const rows = lists[M.filter];
   head('מוצרים חסרים', `${lists.all.length} מוצרים מתוך ${all.length} חסר בהם משהו`);
   const yn = (v, txt) => v === null ? '<span class="muted">?</span>' : v ? `<span class="no">${txt}</span>` : '<span class="yes">✓</span>';
   $('tlBody').innerHTML = `
-    <div class="chips" role="group">${[['all', 'הכל'], ['pic', 'בלי תמונה'], ['desc', 'בלי תיאור'], ['cat', 'בלי קטגוריה']].map(([k, t]) => `<button type="button" data-f="${k}" aria-pressed="${M.filter === k}">${t} (${lists[k].length})</button>`).join('')}</div>
+    <div class="chips" role="group">${[['all', 'הכל'], ['pic', 'בלי תמונה'], ['desc', 'בלי תיאור'], ['cat', 'בלי קטגוריה'], ['unf', 'רשומות לא גמורות']].map(([k, t]) => `<button type="button" data-f="${k}" aria-pressed="${M.filter === k}">${t} (${lists[k].length})</button>`).join('')}</div>
     <div class="card">${rows.length ? `<div class="bktable mtable"><div class="bkrow head"><span>מק"ט</span><span>שם</span><span>קטגוריה</span><span>תמונה</span><span>תיאור</span><span>מוצג</span></div>
-      ${rows.map(p => `<div class="bkrow" data-sku="${esc(p.sku || '')}" title="לחיצה פותחת את המוצר לעריכה"><b>${esc(p.sku || '#' + p.id)}</b><span class="d">${esc(p.name)}</span><span class="d">${p.noCat ? '<span class="no">חסרה</span>' : esc(p.category)}</span><span>${yn(p.noPic, 'חסרה')}</span><span>${yn(p.noDesc, 'חסר')}</span><span class="small">${p.active ? 'כן' : 'מוסתר'}</span></div>`).join('')}</div>`
+      ${rows.map(p => `<div class="bkrow" data-sku="${esc(p.sku || '')}" data-id="${p.id}" title="לחיצה פותחת את המוצר לעריכה"><b>${esc(p.sku || '#' + p.id)}</b><span class="d">${esc(p.name)}</span><span class="d">${p.noCat ? '<span class="no">חסרה</span>' : esc(p.category)}</span><span>${yn(p.noPic, 'חסרה')}</span><span>${yn(p.noDesc, 'חסר')}</span><span class="small">${p.active ? 'כן' : 'מוסתר'}</span></div>`).join('')}</div>`
       : '<p>אין כאן מוצרים. כל הכבוד.</p>'}
-    <p class="small muted">לחיצה על שורה פותחת את המוצר לעריכה. התמונות נבדקו ב־${fmtDate(saved?.at) || '—'}. התיאור והקטגוריה לפי הרשימה ששמורה במחשב.</p></div>`;
+    ${M.filter === 'unf' ? '<p class="small muted">רשומות בלי מק"ט ובלי מחיר. האתר לא מציג אותן. אפשר להשלים אותן, להסתיר או למחוק, ולא חייבים לעשות כלום.</p>' : ''}<p class="small muted">לחיצה על שורה פותחת את המוצר לעריכה. רשומות לא גמורות, בלי מק"ט ובלי מחיר, מופיעות רק בסינון שלהן. התמונות נבדקו ב־${fmtDate(saved?.at) || '—'}. התיאור והקטגוריה לפי הרשימה ששמורה במחשב.</p></div>`;
   $('tlBody').querySelectorAll('.chips button').forEach(b => b.onclick = () => { M.filter = b.dataset.f; renderMissing(); });
-  $('tlBody').querySelectorAll('.mtable .bkrow[data-sku]').forEach(el => el.onclick = () => el.dataset.sku && openSku(el.dataset.sku));
+  $('tlBody').querySelectorAll('.mtable .bkrow[data-sku]').forEach(el => el.onclick = () => el.dataset.sku ? openSku(el.dataset.sku) : PD.toast(`לרשומה הזאת אין מק"ט, אז אי אפשר לפתוח אותה בתוכנה. היא מספר ${el.dataset.id} בפורטל.`));
   bar({ t: 'ייצוא הרשימה לאקסל', fn: () => exportRows(rows, 'מוצרים חסרים') }, { t: 'בדיקת תמונות מחדש', fn: checkPics }, '');
 }
 
@@ -248,7 +250,7 @@ const COLS = [
   ['מק"ט', 14, p => p.sku || ''], ['שם המוצר', 34, p => p.name || ''], ['מותג', 16, p => p.brand || ''], ['קטגוריה', 18, p => p.category || ''],
   ['מחיר', 9, p => Number(p.price) > 0 ? Number(p.price) : ''], ['מחיר מבצע', 11, p => Number(p.sale) > 0 ? Number(p.sale) : ''],
   ['מוצג באתר', 10, p => p.active ? 'כן' : 'לא'], ['יש תמונה', 9, (p, pics) => pics && pics.has(p.id) ? (pics.get(p.id) ? 'כן' : 'לא') : ''],
-  ['תיאור', 50, p => p.descText || ''], ['קישור לאתר', 40, p => Portal.siteLink(p)], ['מספר בפורטל', 10, p => p.id]
+  ['רשומה', 12, p => unfinished(p) ? 'לא גמורה' : 'גמורה'], ['תיאור', 50, p => p.descText || ''], ['קישור לאתר', 40, p => Portal.siteLink(p)], ['מספר בפורטל', 10, p => p.id]
 ];
 function exportRows(list, name) {
   const saved = picsSaved(); const pics = saved ? saved.map : null;
@@ -263,10 +265,10 @@ function exportRows(list, name) {
   XLSX.writeFile(wb, `${name} ${stamp}.xlsx`);
   PD.toast(`הקובץ מוכן עם ${list.length} מוצרים. בוחרים איפה לשמור אותו.`);
 }
-let E = { cats: new Set(), shown: 'all' };
+let E = { cats: new Set(), shown: 'all', unf: 'out' };
 const catsOf = list => [...new Set(list.map(p => p.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'he'));
 function exportList() {
-  return Portal.allProducts().filter(p => (!E.cats.size || E.cats.has(p.category)) && (E.shown === 'all' || (E.shown === 'on' ? p.active : !p.active)));
+  return Portal.allProducts().filter(p => (!E.cats.size || E.cats.has(p.category)) && (E.shown === 'all' || (E.shown === 'on' ? p.active : !p.active)) && (E.unf === 'all' || (E.unf === 'only' ? unfinished(p) : !unfinished(p))));
 }
 async function openExport() {
   if (!await ready()) return;
@@ -283,15 +285,19 @@ async function openExport() {
         <div class="chips" id="exCats"><button type="button" data-c="" aria-pressed="${!E.cats.size}">כל הקטגוריות</button>${cats.map(c => `<button type="button" data-c="${esc(c)}" aria-pressed="${E.cats.has(c)}">${esc(c)} (${all.filter(p => p.category === c).length})</button>`).join('')}</div>
         <h3 style="margin-top:18px">מוצגים באתר?</h3>
         <div class="tabs" id="exShown">${[['all', 'הכל'], ['on', 'רק מוצגים באתר'], ['off', 'רק מוסתרים']].map(([k, t]) => `<button type="button" data-s="${k}" aria-pressed="${E.shown === k}">${t}</button>`).join('')}</div>
+        <h3 style="margin-top:18px">רשומות לא גמורות?</h3>
+        <p class="small muted">רשומות בלי מק"ט ובלי מחיר, שהאתר לא מציג. יש ${all.filter(unfinished).length} כאלה.</p>
+        <div class="tabs" id="exUnf">${[['out', 'בלי רשומות לא גמורות'], ['only', 'רק רשומות לא גמורות'], ['all', 'הכל']].map(([k, t]) => `<button type="button" data-u="${k}" aria-pressed="${E.unf === k}">${t}</button>`).join('')}</div>
       </div>
       <div class="card">
-        <p>בקובץ יש לכל מוצר מק"ט, שם, מותג, קטגוריה, מחיר, מחיר מבצע, אם הוא מוצג באתר, אם יש לו תמונה, תיאור וקישור לעמוד שלו. בכל כותרת יש כפתור סינון, כך שבתוך הקובץ אפשר לסנן לפי קטגוריה, מותג או כל עמודה אחרת.</p>
+        <p>בקובץ יש לכל מוצר מק"ט, שם, מותג, קטגוריה, מחיר, מחיר מבצע, אם הוא מוצג באתר, אם יש לו תמונה, אם הרשומה גמורה, תיאור וקישור לעמוד שלו. בכל כותרת יש כפתור סינון, כך שבתוך הקובץ אפשר לסנן לפי קטגוריה, מותג, רשומות לא גמורות או כל עמודה אחרת.</p>
         <p>הרשימה נקראה במלואה מהאתר ב־<b>${fmtDate(ix.fullAt || ix.updatedAt) || '—'}</b>.${noBrand ? ' <b>עמודת המותג תתמלא אחרי קריאה מחדש מהאתר, פעם אחת.</b>' : ' אם שיניתם מוצרים בפורטל עצמו מאז, כדאי לקרוא הכל מחדש לפני הייצוא.'} זה לוקח כמה דקות.</p>
         <p class="small muted">את אותו קובץ אפשר לערוך ולגרור אחר כך ל"עדכון מחירים במכה", לפי עמודות המק"ט והמחיר.</p></div>`;
     $('exCats').querySelectorAll('button').forEach(b => b.onclick = () => { const c = b.dataset.c; if (!c) E.cats.clear(); else if (E.cats.has(c)) E.cats.delete(c); else E.cats.add(c); draw(); });
     $('exShown').querySelectorAll('button').forEach(b => b.onclick = () => { E.shown = b.dataset.s; draw(); });
+    $('exUnf').querySelectorAll('button').forEach(b => b.onclick = () => { E.unf = b.dataset.u; draw(); });
     const name = () => E.cats.size === 1 ? [...E.cats][0] : E.cats.size ? 'מוצרים לפי קטגוריות' : 'כל המוצרים';
-    const go = () => { const l = exportList(); if (!l.length) { PD.toast('אין מוצרים שמתאימים לבחירה.'); return; } exportRows(l, name() + (E.shown === 'on' ? ' מוצגים' : E.shown === 'off' ? ' מוסתרים' : '')); };
+    const go = () => { const l = exportList(); if (!l.length) { PD.toast('אין מוצרים שמתאימים לבחירה.'); return; } exportRows(l, name() + (E.shown === 'on' ? ' מוצגים' : E.shown === 'off' ? ' מוסתרים' : '') + (E.unf === 'only' ? ' רשומות לא גמורות' : '')); };
     bar({ t: `ייצוא ${list.length} מוצרים`, fn: go }, { t: 'קריאה מחדש מהאתר ואז ייצוא', fn: async () => {
         PD.busy(true, 'קורא מחדש את כל המוצרים מהאתר…', 0);
         try { await Portal.updateIndex((d, t) => PD.busy(true, `קורא מחדש את כל המוצרים… ${d} מתוך ${t}`, t ? d / t * 100 : 100), 'full'); PD.busy(false); await openExport(); go(); }

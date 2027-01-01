@@ -1,5 +1,5 @@
 'use strict';
-window.PD_WEB_VERSION = '1.7.1';
+window.PD_WEB_VERSION = '1.7.2';
 {
 const $ = id => document.getElementById(id);
 const screens = ['scrHelper', 'scrPhone', 'scrSettings', 'scrHome', 'scrForm', 'scrBulk', 'scrTools'];

@@ -19,6 +19,7 @@ const products = {
   1: { brand: '7', name: 'בובה כחולה', sku: 'A-100', price: '89', sale: '', cat: '2', active: 'כן', desc: '<p>בובה רכה</p>' },
   2: { name: 'פאזל עץ', sku: 'B-200', price: '45', sale: '39', cat: '3', active: 'לא', desc: '' },
   4: { brand: '8', name: 'כדור', sku: 'C-300', price: '20', sale: '', cat: '4', active: 'כן', desc: '' },
+  50: { name: 'חניון ענק', sku: '', price: '', sale: '', cat: '2', active: 'כן', desc: '' },
   100: { name: 'סקוצ׳י', sku: 'Z-999', price: '15', sale: '', cat: '4', active: 'כן', desc: '' }
 };
 const cats = { 2: 'בובות', 3: 'פאזלים', 4: 'מים וכדורים' };
