@@ -120,7 +120,8 @@
         <div class="card tools">
           <h3>כלים</h3>
           <button type="button" class="toolbtn" id="btnTemplate"><b>תבנית אקסל למוצרים חדשים</b><small>עם רשימה לבחירת קטגוריה</small></button>
-          <button type="button" class="toolbtn" id="btnPrices"><b>עדכון מחירים במכה</b><small>מאקסל, או באחוזים לקטגוריה</small></button>
+          <button type="button" class="toolbtn" id="btnCatEdit"><b>עריכת קטגוריה</b><small>שמות, מחירים, תיאורים ותמונות, הסתרה ומחיקה של כמה מוצרים</small></button>
+          <button type="button" class="toolbtn" id="btnPrices"><b>עדכון מחירים מאקסל</b><small>קובץ עם מק"ט ומחיר, למשל מספק</small></button>
           <button type="button" class="toolbtn" id="btnMissing"><b>מוצרים חסרים</b><small>בלי תמונה, תיאור או קטגוריה</small></button>
           <button type="button" class="toolbtn" id="btnExport"><b>ייצוא לאקסל</b><small>כל המוצרים בקובץ אחד</small></button>
         </div>
@@ -266,6 +267,15 @@
 <div id="busy" class="busy off" role="status" aria-live="polite"><div class="busybox"><div class="spinner"></div><div id="busyText">רגע…</div><div class="bar2"><div id="busyBar"></div></div></div></div>
 
 <!-- Delete dialog -->
+<dialog id="dlgType">
+  <h2>אישור מחיקה</h2>
+  <p id="typeText"></p>
+  <label>כדי לאשר, מקלידים את המילה <b id="typeWord"></b><input id="typeIn" autocomplete="off"></label>
+  <div class="row wrap">
+    <button class="btn danger" id="typeOk" disabled>מאשר</button>
+    <button class="btn ghost" id="typeNo">ביטול</button>
+  </div>
+</dialog>
 <dialog id="dlgDel">
   <h2>מחיקה סופית</h2>
   <p>אחרי מחיקה אי אפשר להחזיר את המוצר. אם רוצים רק להוריד אותו מהאתר לזמן מה, עדיף להסתיר.</p>
@@ -292,5 +302,6 @@
 <script src="app.js"></script>
 <script src="bulk.js"></script>
 <script src="tools.js"></script>
+<script src="cat.js"></script>
 </body>
 </html>

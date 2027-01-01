@@ -30,11 +30,7 @@ module.exports = (win) => {
         await shot('shot-missing.png');
         await step('missing unfinished', `(async()=>{ document.querySelector('#tlBody .chips [data-f=unf]').click(); ${W(300)}; const r=${rows}; document.querySelector('#tlBody .chips [data-f=all]').click(); ${W(200)}; return r; })()`);
         await step('missing filter no pic', `(async()=>{ document.querySelector('#tlBody .chips [data-f=pic]').click(); ${W(300)}; return ${rows}; })()`);
-        await step('prices pct preview', `(async()=>{ document.getElementById('btnPrices').click(); ${W(600)}; document.querySelector('#tlBody .tabs [data-m=pct]').click(); ${W(200)}; document.getElementById('prPctVal').value='10'; document.getElementById('tlNext').click(); ${W(500)}; return [document.getElementById('tlSub').textContent, document.getElementById('tlNext').textContent, ${rows}]; })()`);
-        await shot('shot-prices.png');
-        await step('prices pct publish', `(async()=>{ document.getElementById('tlNext').click(); ${W(400)}; const q=document.getElementById('askText').textContent; document.getElementById('askYes').click(); for(let i=0;i<60;i++){ ${W(500)}; if(/הסתיים/.test(document.querySelector('#tlBody h3')?.textContent||'')) break; } return [q, document.querySelector('#tlBody h3').textContent, ${rows}]; })()`);
-        out.push(['INFO', 'prices after pct', JSON.stringify(Object.values(mock.products).map(p => [p.sku, p.price, p.sale]))]);
-        await step('prices excel preview', `(async()=>{ document.getElementById('tlNext').click(); ${W(300)}; document.getElementById('btnPrices').click(); ${W(600)}; document.querySelector('#tlBody .tabs [data-m=xls]').click(); ${W(200)};
+        await step('prices excel preview', `(async()=>{ document.getElementById('btnPrices').click(); ${W(600)};
           const ws=XLSX.utils.aoa_to_sheet([['מק"ט','מחיר לצרכן','מחיר מבצע'],['A-100','100','90'],['B-200','50',''],['X-1','10',''],['C-300','30','25'],['Z-999','abc','']]); const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,ws,'a');
           const buf=XLSX.write(wb,{type:'array',bookType:'xlsx'}); const f=new File([buf],'מחירים.xlsx'); const dt=new DataTransfer(); dt.items.add(f); document.getElementById('prDrop').dispatchEvent(new DragEvent('drop',{dataTransfer:dt,bubbles:true,cancelable:true})); ${W(1200)};
           const map=[...document.querySelectorAll('#prMap select')].map(s=>s.options[s.selectedIndex].text); document.getElementById('tlNext').click(); ${W(500)}; return [map, document.getElementById('tlNext').textContent, ${rows}]; })()`);

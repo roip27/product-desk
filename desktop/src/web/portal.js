@@ -308,10 +308,18 @@ const Portal = (() => {
         const left = await sessionPictures(id);
         if (left.some(p => removeSlots.includes(p.slot))) throw new Error('NO_PIC_DELETE');
       }
+      let noRoom = 0;
+      if (files?.some(u => u && !(u instanceof Blob) && !u.slot)) {
+        const used = new Set((await sessionPictures(id)).map(p => p.slot));
+        const free = [1, 2, 3, 4, 5, 6].filter(n => !used.has(n) && !removeSlots.includes(n)).concat(removeSlots.filter(n => n >= 1 && n <= 6));
+        files = files.map(u => u.slot ? u : (free.length ? { slot: free.shift(), file: u.file } : (noRoom++, null))).filter(Boolean);
+      }
       if (files?.length) await uploadPictures(page.doc, files);
       const pairs = serialize(form); applyFields(pairs, form, fields);
       await post(page.doc, form, pairs);
-      return refreshOneRaw(id);
+      const info = await refreshOneRaw(id);
+      if (info && noRoom) info.noRoom = noRoom;
+      return info;
     });
   }
   function createProduct(fields, files) {

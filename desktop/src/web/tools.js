@@ -36,36 +36,25 @@ const FIX = { sku: /מק"?ט|מקט|sku|קוד/i, price: /^(?!.*(מבצע|מוע
 
 async function openPrices() {
   if (!await ready()) return;
-  tool = 'prices'; step = 1; P = { mode: P?.mode || 'xls', rows: [] };
+  tool = 'prices'; step = 1; P = { mode: 'xls', rows: [] };
   PD.show('scrTools'); renderPrices1();
 }
 function renderPrices1() {
-  head('עדכון מחירים במכה', 'שלב 1 מתוך 3: מה משנים');
+  head('עדכון מחירים מאקסל', 'שלב 1 מתוך 3: קובץ המחירים');
   const cats = [...new Set(Portal.allProducts().map(p => p.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'he'));
   $('tlBody').innerHTML = `
-    <div class="tabs" role="group"><button type="button" data-m="xls" aria-pressed="${P.mode === 'xls'}">מקובץ אקסל</button><button type="button" data-m="pct" aria-pressed="${P.mode === 'pct'}">באחוזים לקטגוריה</button></div>
-    <div class="card ${P.mode === 'xls' ? '' : 'off'}" id="prXls">
+    <div class="card" id="prXls">
       <label class="bkdrop" id="prDrop"><input type="file" id="prFile" accept=".xlsx,.xls,.csv" hidden>
         <b>גוררים לכאן קובץ אקסל</b><span>עמודה של מק"ט ועמודה של מחיר. עמודת מחיר מבצע היא לא חובה.</span><span>אפשר גם קובץ שיוצא מ"ייצוא לאקסל" אחרי שינוי המחירים בו.</span></label>
       <div id="prMap" class="off"></div>
     </div>
-    <div class="card ${P.mode === 'pct' ? '' : 'off'}" id="prPct">
-      <div class="pctrow">
-        <label>קטגוריה<select id="prCat"><option value="">כל המוצרים</option>${cats.map(c => `<option>${esc(c)}</option>`).join('')}</select></label>
-        <label>שינוי באחוזים<input id="prPctVal" type="number" step="0.5" placeholder="למשל 10 או ‎-15"></label>
-        <label>מה משנים<select id="prWhat"><option value="price">מחיר רגיל</option><option value="both">מחיר רגיל ומחיר מבצע</option><option value="sale">מחיר מבצע בלבד</option></select></label>
-        <label>עיגול<select id="prRound"><option value="1">לשקל שלם</option><option value="90">לסיום ב־‎.90</option><option value="0">בלי עיגול</option></select></label>
-      </div>
-      <p class="small muted">מספר חיובי מעלה מחיר, מספר עם מינוס מוריד. לפני שמשהו משתנה באתר תופיע טבלה של ממה למה.</p>
-    </div>`;
-  $('tlBody').querySelectorAll('.tabs button').forEach(b => b.onclick = () => { P.mode = b.dataset.m; renderPrices1(); });
+`;
   const drop = $('prDrop');
   ['dragenter', 'dragover'].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.add('over'); }));
   ['dragleave', 'drop'].forEach(e => drop.addEventListener(e, () => drop.classList.remove('over')));
   drop.addEventListener('drop', ev => { ev.preventDefault(); const f = ev.dataTransfer.files[0]; if (f) readPriceFile(f); });
   $('prFile').onchange = () => { const f = $('prFile').files[0]; if (f) readPriceFile(f); };
-  if (P.mode === 'pct') bar({ t: 'להציג ממה למה', fn: buildPct }, null, '');
-  else bar(null, null, 'גוררים קובץ כדי להמשיך');
+  bar(null, null, 'גוררים קובץ כדי להמשיך. לשינוי מחירים באחוזים יש "עריכת קטגוריה".');
 }
 function readSheet(file) {
   return new Promise((res, rej) => {
@@ -112,26 +101,6 @@ function buildXls() {
   }
   P.rows = rows; step = 2; renderPrices2();
 }
-function roundP(v, how) {
-  if (how === '0') return Math.round(v * 100) / 100;
-  if (how === '90') { const w = Math.floor(v); return v - w <= 0.9 ? w + 0.9 : w + 1.9; }
-  return Math.round(v);
-}
-function buildPct() {
-  const pct = Number($('prPctVal').value);
-  if (!pct || !isFinite(pct)) { PD.toast('כדאי לכתוב בכמה אחוזים לשנות, למשל 10 או ‎-15.'); return; }
-  if (pct <= -90 || pct > 300) { PD.toast('השינוי גדול מדי. כדאי לבדוק את המספר.'); return; }
-  const cat = $('prCat').value, what = $('prWhat').value, how = $('prRound').value;
-  P.desc = `${pct > 0 ? '+' : ''}${pct}% ${cat ? 'בקטגוריה ' + cat : 'לכל המוצרים'}`;
-  const f = 1 + pct / 100;
-  P.rows = Portal.allProducts().filter(p => !cat || p.category === cat).map(it => {
-    const row = { id: it.id, sku: it.sku || '#' + it.id, name: it.name, cat: it.category, from: { price: it.price, sale: it.sale }, to: { price: it.price, sale: it.sale }, state: 'wait', msg: '' };
-    if ((what === 'price' || what === 'both') && Number(it.price) > 0) row.to.price = String(roundP(Number(it.price) * f, how));
-    if ((what === 'sale' || what === 'both') && Number(it.sale) > 0) row.to.sale = String(roundP(Number(it.sale) * f, how));
-    return row;
-  });
-  step = 2; renderPrices2();
-}
 function checkRow(r) {
   if (r.state === 'bad' || r.state === 'done') return r;
   const changed = !same(r.from.price, r.to.price) || !same(r.from.sale, r.to.sale);
@@ -147,7 +116,7 @@ function stateTag(r) {
 function renderPrices2() {
   P.rows.forEach(checkRow);
   const go = P.rows.filter(r => r.state === 'wait'), bad = P.rows.filter(r => r.state === 'bad'), same = P.rows.filter(r => r.state === 'same');
-  head('עדכון מחירים במכה', `שלב 2 מתוך 3: ממה למה${P.mode === 'pct' && P.desc ? ' · ' + P.desc : ''}`);
+  head('עדכון מחירים מאקסל', 'שלב 2 מתוך 3: ממה למה');
   const rows = [...go, ...bad, ...same];
   $('tlBody').innerHTML = `
     <div class="note">עד שלוחצים "עדכון באתר" שום דבר לא משתנה. המחירים האלה נלקחו מהרשימה ששמורה במחשב, ולפני כל מוצר התוכנה בודקת באתר שהמחיר לא השתנה בינתיים.</div>
@@ -166,7 +135,7 @@ async function publishPrices() {
   const go = P.rows.filter(r => r.state === 'wait');
   if (!await PD.ask(`לעדכן את המחירים של ${go.length} מוצרים באתר? המוצרים יתעדכנו אחד אחרי השני.`)) return;
   step = 3; running = true; stopAsked = false;
-  head('עדכון מחירים במכה', 'שלב 3 מתוך 3: מעדכן באתר');
+  head('עדכון מחירים מאקסל', 'שלב 3 מתוך 3: מעדכן באתר');
   const draw = () => {
     const done = go.filter(r => ['done', 'fail', 'moved'].includes(r.state)).length, ok = go.filter(r => r.state === 'done').length;
     $('tlBody').innerHTML = `<div class="card"><h3>${running ? `מעדכן ${done} מתוך ${go.length}…` : `הסתיים: עודכנו ${ok} מתוך ${go.length} מוצרים`}</h3>
@@ -292,7 +261,7 @@ async function openExport() {
       <div class="card">
         <p>בקובץ יש לכל מוצר מק"ט, שם, מותג, קטגוריה, מחיר, מחיר מבצע, אם הוא מוצג באתר, אם יש לו תמונה, אם הרשומה גמורה, תיאור וקישור לעמוד שלו. בכל כותרת יש כפתור סינון, כך שבתוך הקובץ אפשר לסנן לפי קטגוריה, מותג, רשומות לא גמורות או כל עמודה אחרת.</p>
         <p>הרשימה נקראה במלואה מהאתר ב־<b>${fmtDate(ix.fullAt || ix.updatedAt) || '—'}</b>.${noBrand ? ' <b>עמודת המותג תתמלא אחרי קריאה מחדש מהאתר, פעם אחת.</b>' : ' אם שיניתם מוצרים בפורטל עצמו מאז, כדאי לקרוא הכל מחדש לפני הייצוא.'} זה לוקח כמה דקות.</p>
-        <p class="small muted">את אותו קובץ אפשר לערוך ולגרור אחר כך ל"עדכון מחירים במכה", לפי עמודות המק"ט והמחיר.</p></div>`;
+        <p class="small muted">את אותו קובץ אפשר לערוך ולגרור אחר כך ל"עדכון מחירים מאקסל", לפי עמודות המק"ט והמחיר.</p></div>`;
     $('exCats').querySelectorAll('button').forEach(b => b.onclick = () => { const c = b.dataset.c; if (!c) E.cats.clear(); else if (E.cats.has(c)) E.cats.delete(c); else E.cats.add(c); draw(); });
     $('exShown').querySelectorAll('button').forEach(b => b.onclick = () => { E.shown = b.dataset.s; draw(); });
     $('exUnf').querySelectorAll('button').forEach(b => b.onclick = () => { E.unf = b.dataset.u; draw(); });
