@@ -276,6 +276,7 @@ async function openExport() {
         openExport(); } }, '');
 }
 
+$('btnTemplate').onclick = () => window.PDTemplate && window.PDTemplate();
 $('btnPrices').onclick = openPrices;
 $('btnMissing').onclick = openMissing;
 $('btnExport').onclick = openExport;

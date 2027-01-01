@@ -1,5 +1,5 @@
 'use strict';
-window.PD_WEB_VERSION = '1.6.0';
+window.PD_WEB_VERSION = '1.7.0';
 {
 const $ = id => document.getElementById(id);
 const screens = ['scrHelper', 'scrPhone', 'scrSettings', 'scrHome', 'scrForm', 'scrBulk', 'scrTools'];
@@ -283,7 +283,7 @@ async function openForm(m, data) {
   $('pActive').checked = data.active !== false;
   catValue = (cats.find(c => c.text === data.category) || {}).value || '';
   renderCats(); renderThumbs(); renderPreview();
-  $('picHint').textContent = m === 'edit' && slots.some(x => x.url) ? 'לחיצה על תמונה מחליפה אותה. תמונות חדשות נכנסות למקומות הפנויים.' : '';
+  $('picHint').textContent = m === 'edit' && slots.some(x => x.url) ? 'אפשר לגרור תמונות לכל מקום במסך. לחיצה על תמונה מחליפה אותה, והכוכב על תמונה חדשה הופך אותה לראשית.' : 'אפשר לגרור תמונות לכל מקום במסך, גם מתיקייה וגם מדף באינטרנט. הכוכב בוחר איזו תמונה תהיה הראשית.';
   $('btnPublish').textContent = m === 'new' ? 'פרסום באתר' : 'שמירת השינויים';
   show('scrForm'); scrollTo(0, 0); (m === 'new' && !data.sku ? $('pSku') : $('pName')).focus();
 }
@@ -318,12 +318,13 @@ function renderThumbs() {
   const items = [];
   slots.forEach((x, i) => {
     const img = x.preview || x.url; if (!img) return;
-    const label = x.file ? `<span class="new">${x.url ? 'תחליף את התמונה' : 'חדשה'} · ${x.shrunk ? 'הוקטנה ל־' : ''}${Math.round(x.file.size / 1024)}KB</span>`
+    const label = x.file ? `<span class="new">${i === 0 ? 'ראשית · ' : ''}${x.url ? 'תחליף את התמונה' : 'חדשה'} · ${x.shrunk ? 'הוקטנה ל־' : ''}${Math.round(x.file.size / 1024)}KB</span>`
       : x.remove ? '<span class="del">תימחק בשמירה</span>' : `<span class="slot">${i === 0 ? 'תמונה ראשית' : 'תמונה ' + (i + 1)}</span>`;
     const btn = x.file ? `<button type="button" class="x" data-s="${i}" data-a="undo" aria-label="ביטול התמונה החדשה">×</button>`
       : x.remove ? `<button type="button" class="x" data-s="${i}" data-a="keep" aria-label="להשאיר את התמונה">↺</button>`
       : `<button type="button" class="x rm" data-s="${i}" data-a="rm" aria-label="מחיקת התמונה">🗑</button>`;
-    items.push(`<div class="thumb${x.remove ? ' gone' : ''}"><div class="img" data-s="${i}" title="לחיצה מחליפה את התמונה" style="background-image:url('${img}')">${btn}</div>${label}</div>`);
+    const star = i > 0 && x.file ? `<button type="button" class="st" data-s="${i}" title="לעשות אותה לתמונה הראשית" aria-label="לעשות אותה לתמונה הראשית">★</button>` : i === 0 && (x.file || x.url) && !x.remove ? '<span class="st on" title="התמונה הראשית">★</span>' : '';
+    items.push(`<div class="thumb${x.remove ? ' gone' : ''}"><div class="img" data-s="${i}" title="לחיצה מחליפה את התמונה" style="background-image:url('${img}')">${btn}${star}</div>${label}</div>`);
   });
   if (slots.some(x => !x.url && !x.file)) items.push('<button type="button" class="addpic" id="btnAddPic"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>הוספת תמונות</button>');
   $('thumbs').innerHTML = items.join('');
@@ -334,21 +335,54 @@ function renderThumbs() {
     else if (await ask(`למחוק את ${i === 0 ? 'התמונה הראשית' : 'תמונה ' + (i + 1)}? היא תימחק מהאתר כשתשמרו.`)) x.remove = true;
     renderThumbs(); renderPreview();
   });
+  $('thumbs').querySelectorAll('button.st').forEach(b => b.onclick = e => { e.stopPropagation(); makeMain(+b.dataset.s); });
   $('thumbs').querySelectorAll('.img').forEach(d => d.onclick = () => { replaceSlot = +d.dataset.s + 1; $('files').multiple = false; $('files').click(); });
   const add = $('btnAddPic'); if (add) add.onclick = () => { replaceSlot = 0; $('files').multiple = true; $('files').click(); };
 }
-$('files').onchange = async () => {
-  let picked = [...$('files').files]; $('files').value = '';
-  if (!picked.length) return;
+async function addFiles(picked) {
+  picked = [...picked].filter(Images.isImg);
+  if (!picked.length) return 0;
   const targets = replaceSlot ? [replaceSlot - 1] : slots.map((x, i) => (!x.url && !x.file) ? i : -1).filter(i => i >= 0);
+  const extra = picked.length - targets.length;
   picked = picked.slice(0, targets.length);
   busy(true, 'מקטין תמונות…');
+  let n = 0;
   for (let k = 0; k < picked.length; k++) {
-    try { const out = await Images.shrink(picked[k]); const x = slots[targets[k]]; x.file = out; x.preview = URL.createObjectURL(out); x.shrunk = out !== picked[k]; }
+    try { const out = await Images.shrink(picked[k]); const x = slots[targets[k]]; x.file = out; x.preview = URL.createObjectURL(out); x.shrunk = out !== picked[k]; n++; }
     catch { toast(`לא הצלחתי להשתמש בתמונה ${picked[k].name}`); }
   }
   replaceSlot = 0; busy(false); renderThumbs(); renderPreview();
-};
+  if (extra > 0) toast(`נכנסו ${n} תמונות. לכל מוצר יש מקום ל־6 תמונות, אז ${extra} לא נכנסו.`);
+  return n;
+}
+$('files').onchange = async () => { const picked = [...$('files').files]; $('files').value = ''; await addFiles(picked); };
+// Pictures can be dragged anywhere on the product screen: from a folder, or from a web page.
+(() => {
+  const scr = $('scrForm'); let depth = 0;
+  const on = v => scr.classList.toggle('dropping', v);
+  scr.addEventListener('dragenter', e => { if (!e.dataTransfer.types.includes('Files') && !e.dataTransfer.types.includes('text/uri-list')) return; depth++; on(true); });
+  scr.addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; on(false); } });
+  scr.addEventListener('dragover', e => e.preventDefault());
+  scr.addEventListener('drop', async e => {
+    e.preventDefault(); depth = 0; on(false);
+    const got = Images.readDrop(e.dataTransfer);
+    if (!slots.some(x => !x.url && !x.file)) { toast('כל 6 המקומות לתמונות תפוסים. אפשר למחוק תמונה או ללחוץ על תמונה כדי להחליף אותה.'); return; }
+    replaceSlot = 0;
+    const r = await Images.fromDrop(got);
+    if (r.files.length) await addFiles(r.files);
+    if (r.failed) toast(Images.DROP_FAIL);
+    else if (!r.files.length) toast('מה שנגרר הוא לא תמונה. אפשר לגרור קובצי JPG או PNG.');
+  });
+})();
+// Makes a picture the main one (place 1). Pictures already on the site stay where they are,
+// so in editing only a new picture can become the main one, and it replaces the current main picture.
+async function makeMain(i) {
+  const a = slots[0], b = slots[i];
+  if (a.url && !a.file && !a.remove && !await ask('התמונה הראשית שיש היום באתר תוחלף בתמונה הזאת כשתשמרו. להמשיך?')) return;
+  [a.file, b.file] = [b.file, a.file]; [a.preview, b.preview] = [b.preview, a.preview]; [a.shrunk, b.shrunk] = [b.shrunk, a.shrunk];
+  if (a.url) a.remove = false;
+  renderThumbs(); renderPreview();
+}
 const uploadsList = () => slots.map((x, i) => x.file ? { slot: i + 1, file: x.file } : null).filter(Boolean);
 const removeList = () => slots.map((x, i) => x.remove && x.url && !x.file ? i + 1 : 0).filter(Boolean);
 function picNote() { const r = removeList(), u = uploadsList(); const parts = []; const nm = n => n === 1 ? 'הראשית' : n; if (r.length) parts.push('נמחקו: ' + r.map(nm).join(', ')); const rep = u.filter(x => slots[x.slot - 1].url).map(x => x.slot), add = u.filter(x => !slots[x.slot - 1].url).map(x => x.slot); if (rep.length) parts.push('הוחלפו: ' + rep.map(nm).join(', ')); if (add.length) parts.push('נוספו: ' + add.map(nm).join(', ')); return parts.join(' · '); }

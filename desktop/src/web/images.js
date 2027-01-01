@@ -30,5 +30,34 @@ const Images = (() => {
     }
     throw new Error('לא הצלחתי להקטין את התמונה ' + file.name + ' מתחת ל־300KB');
   }
-  return { shrink, LIMIT };
+  const isImg = f => /^image\//.test(f.type) || /\.(jpe?g|png|gif|webp|bmp)$/i.test(f.name || '');
+  // Must be called inside the drop event itself: the browser empties the drag data right after it.
+  function readDrop(dt) {
+    const files = [...(dt.files || [])].filter(isImg);
+    const urls = [];
+    if (!files.length) {
+      try {
+        const html = dt.getData('text/html');
+        if (html) new DOMParser().parseFromString(html, 'text/html').querySelectorAll('img[src]').forEach(i => urls.push(i.getAttribute('src')));
+        if (!urls.length) (dt.getData('text/uri-list') || '').split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#')).forEach(u => urls.push(u));
+      } catch {}
+    }
+    return { files, urls: [...new Set(urls)].filter(u => /^(data:image\/|https?:)/i.test(u)).slice(0, 6), other: !files.length && !urls.length && (dt.files || []).length };
+  }
+  // Pictures dragged from a web page arrive as addresses. A picture that needs a sign-in (like an email attachment) can't be fetched.
+  async function fromDrop(got) {
+    const out = [...got.files]; let failed = 0;
+    for (const u of got.urls) {
+      try {
+        const r = await fetch(u, { credentials: 'omit' });
+        const b = await r.blob();
+        if (!r.ok || !/^image\//.test(b.type)) throw new Error('not image');
+        const name = (u.startsWith('data:') ? 'picture' : decodeURIComponent(new URL(u).pathname.split('/').pop() || 'picture')).replace(/\.\w+$/, '') + '.' + (b.type.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
+        out.push(new File([b], name, { type: b.type }));
+      } catch { failed++; }
+    }
+    return { files: out, failed, other: got.other };
+  }
+  const DROP_FAIL = 'את התמונה שנגררה מהדפדפן לא הצלחתי להוריד, כנראה כי היא דורשת כניסה לחשבון (כמו קובץ מצורף במייל). אפשר לשמור אותה למחשב ולגרור משם, או להוריד את הקבצים המצורפים מהמייל.';
+  return { shrink, LIMIT, isImg, readDrop, fromDrop, DROP_FAIL };
 })();

@@ -209,7 +209,7 @@ async function renderCards() {
     const row = D.rows[+z.dataset.i];
     z.ondragover = e => { e.preventDefault(); e.stopPropagation(); z.classList.add('over'); };
     z.ondragleave = () => z.classList.remove('over');
-    z.ondrop = async e => { e.preventDefault(); e.stopPropagation(); z.classList.remove('over'); PD.busy(true, 'מקטין תמונות…'); await addPics(row, e.dataTransfer.files); PD.busy(false); save(); renderCards(); };
+    z.ondrop = async e => { e.preventDefault(); e.stopPropagation(); z.classList.remove('over'); const got = Images.readDrop(e.dataTransfer); PD.busy(true, 'מקטין תמונות…'); const r = await Images.fromDrop(got); await addPics(row, r.files); PD.busy(false); save(); renderCards(); if (r.failed) PD.toast(Images.DROP_FAIL); };
   });
   const pick = i => { const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.multiple = true; inp.onchange = async () => { PD.busy(true, 'מקטין תמונות…'); await addPics(D.rows[i], inp.files); PD.busy(false); save(); renderCards(); }; inp.click(); };
   $('bkCards').querySelectorAll('.bkempty,.bkadd').forEach(b => b.onclick = () => pick(+b.dataset.i));
@@ -222,9 +222,12 @@ async function renderCards() {
 $('bk2').ondragover = e => { if (D?.step === 2) e.preventDefault(); };
 $('bk2').ondrop = async e => {
   if (D?.step !== 2) return; e.preventDefault();
+  const got = Images.readDrop(e.dataTransfer);
+  const dropped = await Images.fromDrop(got);
+  if (dropped.failed) PD.toast(Images.DROP_FAIL);
   const rows = readyRows().filter(r => r.status !== 'done').sort((a, b) => b.sku.length - a.sku.length);
   const groups = new Map(); let lost = 0;
-  for (const f of e.dataTransfer.files) {
+  for (const f of dropped.files) {
     const base = f.name.toLowerCase();
     const r = rows.find(r => { const s = r.sku.toLowerCase(); return s && base.startsWith(s) && !/[0-9a-z]/.test(base.charAt(s.length)); });
     if (r) { if (!groups.has(r)) groups.set(r, []); groups.get(r).push(f); } else lost++;
@@ -320,12 +323,55 @@ xdrop.ondragover = e => { e.preventDefault(); xdrop.classList.add('over'); };
 xdrop.ondragleave = () => xdrop.classList.remove('over');
 xdrop.ondrop = e => { e.preventDefault(); xdrop.classList.remove('over'); onExcel(e.dataTransfer.files[0]); };
 $('bkXls').onchange = () => { const f = $('bkXls').files[0]; $('bkXls').value = ''; onExcel(f); };
-$('bkTemplate').onclick = () => {
-  const ws = XLSX.utils.aoa_to_sheet([['מק"ט', 'שם', 'מחיר', 'מחיר מבצע', 'קטגוריה', 'תיאור'], ['12345', 'דוגמה: בובה רכה', '79', '', 'בובות', 'בובה רכה מבד, 30 ס"מ. את השורה הזאת מוחקים.']]);
-  ws['!cols'] = [{ wch: 12 }, { wch: 30 }, { wch: 10 }, { wch: 12 }, { wch: 16 }, { wch: 50 }];
-  const wb = XLSX.utils.book_new(); wb.Workbook = { Views: [{ RTL: true }] }; XLSX.utils.book_append_sheet(wb, ws, 'מוצרים');
-  XLSX.writeFile(wb, 'תבנית מוצרים.xlsx');
-};
+// Empty products template. The category column is a dropdown of the site's real categories,
+// and the price columns accept only positive numbers.
+async function makeTemplate() {
+  let cats = [];
+  try { PD.busy(true, 'מביא את הקטגוריות מהאתר…'); cats = (await PD.cats()).map(c => c.text); } catch (e) { PD.busy(false); PD.toast(PD.errText(e)); return; }
+  PD.busy(false);
+  if (!cats.length) { PD.toast('לא הצלחתי לקרוא את הקטגוריות מהאתר. כדאי לבדוק את החיבור ולנסות שוב.'); return; }
+  const ROWS = 500;
+  const ws = XLSX.utils.aoa_to_sheet([['מק"ט', 'שם המוצר', 'מחיר', 'מחיר מבצע', 'קטגוריה']]);
+  ws['!ref'] = 'A1:E' + (ROWS + 1);
+  ws['!cols'] = [{ wch: 14 }, { wch: 40 }, { wch: 10 }, { wch: 12 }, { wch: 24 }];
+  const cs = XLSX.utils.aoa_to_sheet([['קטגוריות באתר'], ...cats.map(c => [c])]);
+  const help = XLSX.utils.aoa_to_sheet([
+    ['איך ממלאים'], [''],
+    ['שורה לכל מוצר בגיליון "מוצרים". הכותרות בשורה הראשונה נשארות כמו שהן.'],
+    ['מק"ט, שם המוצר, מחיר וקטגוריה הם חובה. מחיר מבצע לא חובה.'],
+    ['קטגוריה: לוחצים על התא ובוחרים מהרשימה שנפתחת. אפשר רק קטגוריה מהרשימה, ואקסל לא יקבל טקסט אחר.'],
+    ['מחיר ומחיר מבצע: מספר בלבד, בלי ₪. מחיר המבצע צריך להיות נמוך מהמחיר.'],
+    ['את התמונות לא שמים בקובץ. אחרי שגוררים את הקובץ לתוכנה, גוררים את התמונות לכל מוצר.'],
+    [''], ['הקטגוריות נכונות ליום ' + new Date().toLocaleDateString('he-IL') + '. אם נוספה קטגוריה באתר, מורידים תבנית חדשה.']
+  ]);
+  help['!cols'] = [{ wch: 90 }];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'מוצרים');
+  XLSX.utils.book_append_sheet(wb, help, 'איך ממלאים');
+  XLSX.utils.book_append_sheet(wb, cs, 'קטגוריות');
+  wb.Workbook = { Views: [{ RTL: true }], Sheets: [{ Hidden: 0 }, { Hidden: 0 }, { Hidden: 1 }] };
+  // SheetJS can't write dropdowns, so they are added to the sheet's own file inside the xlsx.
+  const zip = XLSX.CFB.read(new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })), { type: 'array' });
+  const ent = XLSX.CFB.find(zip, '/xl/worksheets/sheet1.xml');
+  let xml = new TextDecoder().decode(ent.content);
+  const n = ROWS + 1;
+  const dv = `<dataValidations count="3">` +
+    `<dataValidation type="list" errorStyle="stop" allowBlank="1" showInputMessage="1" showErrorMessage="1" promptTitle="קטגוריה" prompt="בוחרים מהרשימה" errorTitle="קטגוריה" error="אפשר לבחור רק קטגוריה מהרשימה. הקטגוריות האלה קיימות היום באתר." sqref="E2:E${n}"><formula1>'קטגוריות'!$A$2:$A$${cats.length + 1}</formula1></dataValidation>` +
+    `<dataValidation type="decimal" errorStyle="stop" operator="greaterThan" allowBlank="1" showErrorMessage="1" errorTitle="מחיר" error="מחיר הוא מספר גדול מ־0, בלי ₪." sqref="C2:C${n}"><formula1>0</formula1></dataValidation>` +
+    `<dataValidation type="decimal" errorStyle="stop" operator="greaterThanOrEqual" allowBlank="1" showErrorMessage="1" errorTitle="מחיר מבצע" error="מחיר מבצע הוא מספר, בלי ₪." sqref="D2:D${n}"><formula1>0</formula1></dataValidation>` +
+    `</dataValidations>`;
+  const after = xml.includes('</mergeCells>') ? '</mergeCells>' : '</sheetData>';
+  xml = xml.replace(after, after + dv);
+  ent.content = new TextEncoder().encode(xml); ent.size = ent.content.length;
+  const out = XLSX.CFB.write(zip, { fileType: 'zip', type: 'array' });
+  const url = URL.createObjectURL(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+  const a = document.createElement('a'); a.href = url; a.download = 'תבנית מוצרים חדשים.xlsx';
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  PD.toast(`התבנית מוכנה, עם ${cats.length} הקטגוריות של האתר. בוחרים איפה לשמור אותה.`);
+}
+$('bkTemplate').onclick = makeTemplate;
+window.PDTemplate = makeTemplate;
 
 $('btnBulk').onclick = async () => {
   if (!D) { try { D = await DB.get('draft', 'current') || null; } catch { D = null; } }
