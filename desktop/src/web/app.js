@@ -1,8 +1,8 @@
 'use strict';
-window.PD_WEB_VERSION = '1.4.0';
+window.PD_WEB_VERSION = '1.5.0';
 {
 const $ = id => document.getElementById(id);
-const screens = ['scrHelper', 'scrPhone', 'scrSettings', 'scrHome', 'scrForm'];
+const screens = ['scrHelper', 'scrPhone', 'scrSettings', 'scrHome', 'scrForm', 'scrBulk'];
 const show = id => screens.forEach(s => $(s).classList.toggle('off', s !== id));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -415,6 +415,8 @@ $('btnPublish').onclick = async () => {
 };
 $('btnNew').onclick = () => { $('found').classList.add('off'); openForm('new', { sku: $('sku').value.trim() && !current ? $('sku').value.trim() : '' }).then(() => { if ($('pSku').value) checkNewSku(); }); };
 
+// Shared with the bulk-add screens (bulk.js).
+window.PD = { show, toast, busy, ask, esc, errText, recent, NOT_READY, connectAndIndex, async cats() { if (!cats.length) cats = await Portal.categories(); return cats; } };
 start();
 Bridge.call('updateInfo').then(u => { if (u && u.newer) { $('updateBar').classList.remove('off'); $('btnUpdate').onclick = () => Bridge.call('openDownload').catch(() => {}); } }).catch(() => {});
 }
