@@ -96,6 +96,7 @@ const Portal = (() => {
       price: v('product_shop_price')?.value || '',
       sale: v('product_club_price')?.value || '',
       category: sel('product_category'),
+      brand: (() => { const m = v('manufacturer'); if (!m) return ''; if (m.tagName === 'SELECT') { const t = sel('manufacturer'); return /בחר|^-+$|^0$/.test(t) ? '' : t; } return (m.value || '').trim(); })(),
       active: sel('product_active') !== 'לא',
       descText: htmlToText(v('product_description')?.value || ''),
       pics: [...new Set(pics)]

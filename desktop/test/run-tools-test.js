@@ -19,7 +19,12 @@ module.exports = (win) => {
         await step('version', `window.PD_WEB_VERSION`);
         await step('login', `Bridge.call('saveCreds',{creds:{gateUser:'gateuser',gatePass:'gatepw',formUser:'שלום',formPass:'סיסמה 1'}}).then(()=>Bridge.call('login'))`);
         await step('index', `(async()=>{ await Portal.init(); await Portal.updateIndex(null,'full'); document.getElementById('btnRecheck').click(); ${W(1500)}; return Portal.allProducts().length; })()`);
-        await step('export', `(async()=>{ XLSX.writeFile=(wb,n)=>{ window._x={n, rtl: wb.Workbook.Views[0].RTL, rows: XLSX.utils.sheet_to_json(wb.Sheets['מוצרים'],{header:1})}; }; document.getElementById('btnExport').click(); ${W(800)}; const sub=document.getElementById('tlSub').textContent; document.getElementById('tlNext').click(); ${W(300)}; return [sub, window._x.n, window._x.rtl, window._x.rows]; })()`);
+        await step('export choose', `(async()=>{ XLSX.writeFile=(wb,n)=>{ window._x={n, b64: XLSX.write(wb,{type:'base64',bookType:'xlsx'}), af: wb.Sheets['מוצרים']['!autofilter'], rows: XLSX.utils.sheet_to_json(wb.Sheets['מוצרים'],{header:1})}; }; document.getElementById('btnExport').click(); ${W(800)};
+          const s0=document.getElementById('tlSub').textContent; [...document.querySelectorAll('#exCats button')].find(b=>b.dataset.c==='מים וכדורים').click(); ${W(200)}; document.querySelector('#exShown [data-s=on]').click(); ${W(200)};
+          const s1=document.getElementById('tlSub').textContent, btn=document.getElementById('tlNext').textContent; document.getElementById('tlNext').click(); ${W(300)}; return [s0, s1, btn, window._x.n, window._x.af, window._x.rows]; })()`);
+        await run(`window._x.b64`).then(b => fs.writeFileSync(path.join(__dirname, 'export-test.xlsx'), Buffer.from(b, 'base64'))).catch(() => {});
+        await shot('shot-export.png');
+        await step('export all', `(async()=>{ document.querySelector('#exCats [data-c=""]').click(); document.querySelector('#exShown [data-s=all]').click(); ${W(200)}; document.getElementById('tlNext').click(); ${W(300)}; return [window._x.n, window._x.rows.map(r=>r.slice(0,4).join('|'))]; })()`);
         await step('missing', `(async()=>{ document.getElementById('btnMissing').click(); for(let i=0;i<40;i++){ ${W(500)}; if(document.querySelector('#tlBody .chips')) break; } return [document.getElementById('tlSub').textContent, [...document.querySelectorAll('#tlBody .chips button')].map(b=>b.textContent), ${rows}]; })()`);
         await shot('shot-missing.png');
         await step('missing filter no pic', `(async()=>{ document.querySelector('#tlBody .chips [data-f=pic]').click(); ${W(300)}; return ${rows}; })()`);

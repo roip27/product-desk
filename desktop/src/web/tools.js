@@ -244,36 +244,61 @@ function renderMissing() {
 }
 
 // ====================== export ======================
+const COLS = [
+  ['מק"ט', 14, p => p.sku || ''], ['שם המוצר', 34, p => p.name || ''], ['מותג', 16, p => p.brand || ''], ['קטגוריה', 18, p => p.category || ''],
+  ['מחיר', 9, p => Number(p.price) > 0 ? Number(p.price) : ''], ['מחיר מבצע', 11, p => Number(p.sale) > 0 ? Number(p.sale) : ''],
+  ['מוצג באתר', 10, p => p.active ? 'כן' : 'לא'], ['יש תמונה', 9, (p, pics) => pics && pics.has(p.id) ? (pics.get(p.id) ? 'כן' : 'לא') : ''],
+  ['תיאור', 50, p => p.descText || ''], ['קישור לאתר', 40, p => Portal.siteLink(p)], ['מספר בפורטל', 10, p => p.id]
+];
 function exportRows(list, name) {
-  const saved = picsSaved();
-  const data = [['מק"ט', 'שם המוצר', 'מחיר', 'מחיר מבצע', 'קטגוריה', 'תיאור', 'מוצג באתר', 'יש תמונה', 'קישור לאתר', 'מספר בפורטל']];
-  for (const p of list) {
-    const pic = saved && saved.map.has(p.id) ? (saved.map.get(p.id) ? 'כן' : 'לא') : '';
-    data.push([p.sku || '', p.name || '', Number(p.price) > 0 ? Number(p.price) : '', Number(p.sale) > 0 ? Number(p.sale) : '', p.category || '', p.descText || '', p.active ? 'כן' : 'לא', pic, Portal.siteLink(p), p.id]);
-  }
+  const saved = picsSaved(); const pics = saved ? saved.map : null;
+  const data = [COLS.map(c => c[0]), ...list.map(p => COLS.map(c => c[2](p, pics)))];
   const ws = XLSX.utils.aoa_to_sheet(data);
-  ws['!cols'] = [{ wch: 14 }, { wch: 34 }, { wch: 9 }, { wch: 11 }, { wch: 18 }, { wch: 50 }, { wch: 10 }, { wch: 9 }, { wch: 40 }, { wch: 10 }];
+  ws['!cols'] = COLS.map(c => ({ wch: c[1] }));
+  // Filter buttons on every column title, so the file can be filtered by category, brand, shown on the site and so on.
+  ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(1, data.length - 1), c: COLS.length - 1 } }) };
   const wb = XLSX.utils.book_new(); wb.Workbook = { Views: [{ RTL: true }] };
   XLSX.utils.book_append_sheet(wb, ws, 'מוצרים');
   const d = new Date(); const stamp = `${d.getDate()}-${d.getMonth() + 1}-${d.getFullYear()}`;
   XLSX.writeFile(wb, `${name} ${stamp}.xlsx`);
   PD.toast(`הקובץ מוכן עם ${list.length} מוצרים. בוחרים איפה לשמור אותו.`);
 }
+let E = { cats: new Set(), shown: 'all' };
+const catsOf = list => [...new Set(list.map(p => p.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'he'));
+function exportList() {
+  return Portal.allProducts().filter(p => (!E.cats.size || E.cats.has(p.category)) && (E.shown === 'all' || (E.shown === 'on' ? p.active : !p.active)));
+}
 async function openExport() {
   if (!await ready()) return;
   tool = 'export'; PD.show('scrTools');
-  const ix = Portal.loadIndex(); const n = Portal.allProducts().length;
-  head('ייצוא לאקסל', `${n} מוצרים`);
-  $('tlBody').innerHTML = `<div class="card">
-    <p>הקובץ כולל לכל מוצר: מק"ט, שם, מחיר, מחיר מבצע, קטגוריה, תיאור, אם הוא מוצג באתר, אם יש לו תמונה, וקישור לעמוד שלו באתר.</p>
-    <p>הרשימה נקראה במלואה מהאתר ב־<b>${fmtDate(ix.fullAt || ix.updatedAt) || '—'}</b>. אם שיניתם מוצרים בפורטל עצמו מאז, כדאי לקרוא הכל מחדש לפני הייצוא. זה לוקח כמה דקות.</p>
-    <p class="small muted">את אותו קובץ אפשר לערוך ולגרור אחר כך ל"עדכון מחירים במכה", לפי עמודות המק"ט והמחיר.</p></div>`;
-  bar({ t: 'ייצוא עכשיו', fn: () => exportRows(Portal.allProducts(), 'כל המוצרים') },
-      { t: 'קריאה מחדש מהאתר ואז ייצוא', fn: async () => {
+  const all = Portal.allProducts(); const ix = Portal.loadIndex();
+  const cats = catsOf(all); E.cats = new Set([...E.cats].filter(c => cats.includes(c)));
+  const noBrand = all.some(p => !('brand' in p));
+  const draw = () => {
+    const list = exportList();
+    head('ייצוא לאקסל', `${list.length} מוצרים ייכנסו לקובץ, מתוך ${all.length}`);
+    $('tlBody').innerHTML = `
+      <div class="card"><h3>אילו מוצרים?</h3>
+        <p class="small muted">בלי בחירה נכנסות כל הקטגוריות. אפשר לבחור כמה.</p>
+        <div class="chips" id="exCats"><button type="button" data-c="" aria-pressed="${!E.cats.size}">כל הקטגוריות</button>${cats.map(c => `<button type="button" data-c="${esc(c)}" aria-pressed="${E.cats.has(c)}">${esc(c)} (${all.filter(p => p.category === c).length})</button>`).join('')}</div>
+        <h3 style="margin-top:18px">מוצגים באתר?</h3>
+        <div class="tabs" id="exShown">${[['all', 'הכל'], ['on', 'רק מוצגים באתר'], ['off', 'רק מוסתרים']].map(([k, t]) => `<button type="button" data-s="${k}" aria-pressed="${E.shown === k}">${t}</button>`).join('')}</div>
+      </div>
+      <div class="card">
+        <p>בקובץ יש לכל מוצר מק"ט, שם, מותג, קטגוריה, מחיר, מחיר מבצע, אם הוא מוצג באתר, אם יש לו תמונה, תיאור וקישור לעמוד שלו. בכל כותרת יש כפתור סינון, כך שבתוך הקובץ אפשר לסנן לפי קטגוריה, מותג או כל עמודה אחרת.</p>
+        <p>הרשימה נקראה במלואה מהאתר ב־<b>${fmtDate(ix.fullAt || ix.updatedAt) || '—'}</b>.${noBrand ? ' <b>עמודת המותג תתמלא אחרי קריאה מחדש מהאתר, פעם אחת.</b>' : ' אם שיניתם מוצרים בפורטל עצמו מאז, כדאי לקרוא הכל מחדש לפני הייצוא.'} זה לוקח כמה דקות.</p>
+        <p class="small muted">את אותו קובץ אפשר לערוך ולגרור אחר כך ל"עדכון מחירים במכה", לפי עמודות המק"ט והמחיר.</p></div>`;
+    $('exCats').querySelectorAll('button').forEach(b => b.onclick = () => { const c = b.dataset.c; if (!c) E.cats.clear(); else if (E.cats.has(c)) E.cats.delete(c); else E.cats.add(c); draw(); });
+    $('exShown').querySelectorAll('button').forEach(b => b.onclick = () => { E.shown = b.dataset.s; draw(); });
+    const name = () => E.cats.size === 1 ? [...E.cats][0] : E.cats.size ? 'מוצרים לפי קטגוריות' : 'כל המוצרים';
+    const go = () => { const l = exportList(); if (!l.length) { PD.toast('אין מוצרים שמתאימים לבחירה.'); return; } exportRows(l, name() + (E.shown === 'on' ? ' מוצגים' : E.shown === 'off' ? ' מוסתרים' : '')); };
+    bar({ t: `ייצוא ${list.length} מוצרים`, fn: go }, { t: 'קריאה מחדש מהאתר ואז ייצוא', fn: async () => {
         PD.busy(true, 'קורא מחדש את כל המוצרים מהאתר…', 0);
-        try { await Portal.updateIndex((d, t) => PD.busy(true, `קורא מחדש את כל המוצרים… ${d} מתוך ${t}`, t ? d / t * 100 : 100), 'full'); PD.busy(false); exportRows(Portal.allProducts(), 'כל המוצרים'); }
+        try { await Portal.updateIndex((d, t) => PD.busy(true, `קורא מחדש את כל המוצרים… ${d} מתוך ${t}`, t ? d / t * 100 : 100), 'full'); PD.busy(false); await openExport(); go(); }
         catch (e) { PD.busy(false); PD.toast(PD.errText(e)); }
-        openExport(); } }, '');
+      } }, '', list.length > 0);
+  };
+  draw();
 }
 
 $('btnTemplate').onclick = () => window.PDTemplate && window.PDTemplate();

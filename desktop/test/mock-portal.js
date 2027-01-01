@@ -16,9 +16,9 @@ function dec1255Form(body) {
 }
 const GATE = ['gateuser', 'gatepw'], FORM = ['שלום', 'סיסמה 1'];
 const products = {
-  1: { name: 'בובה כחולה', sku: 'A-100', price: '89', sale: '', cat: '2', active: 'כן', desc: '<p>בובה רכה</p>' },
+  1: { brand: '7', name: 'בובה כחולה', sku: 'A-100', price: '89', sale: '', cat: '2', active: 'כן', desc: '<p>בובה רכה</p>' },
   2: { name: 'פאזל עץ', sku: 'B-200', price: '45', sale: '39', cat: '3', active: 'לא', desc: '' },
-  4: { name: 'כדור', sku: 'C-300', price: '20', sale: '', cat: '4', active: 'כן', desc: '' },
+  4: { brand: '8', name: 'כדור', sku: 'C-300', price: '20', sale: '', cat: '4', active: 'כן', desc: '' },
   100: { name: 'סקוצ׳י', sku: 'Z-999', price: '15', sale: '', cat: '4', active: 'כן', desc: '' }
 };
 const cats = { 2: 'בובות', 3: 'פאזלים', 4: 'מים וכדורים' };
@@ -34,6 +34,7 @@ function productForm(action, p, id) {
     <input name="product_name" value="${esc(p.name || '')}">
     ${sel('product_category', [['0', 'בחר קטגוריה'], ...Object.entries(cats)], p.cat || '0')}
     <input name="product_part_number" value="${esc(p.sku || '')}">
+    ${sel('manufacturer', [['0', 'בחר יצרן'], ['7', 'Melissa & Doug'], ['8', 'Lego']], p.brand || '0')}
     <input name="product_shop_price" value="${esc(p.price || '')}">
     <input name="product_club_price" value="${esc(p.sale || '')}">
     <textarea name="product_description">${esc(p.desc || '')}</textarea>
