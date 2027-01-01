@@ -32,8 +32,38 @@ const Images = (() => {
   }
   const isImg = f => /^image\//.test(f.type) || /\.(jpe?g|png|gif|webp|bmp)$/i.test(f.name || '');
   // Must be called inside the drop event itself: the browser empties the drag data right after it.
+  const isZip = f => /zip/.test(f.type) || /\.zip$/i.test(f.name || '');
+  // Opens a zip (like Gmail's "download all") and returns the pictures inside it.
+  async function fromZip(file) {
+    const zip = XLSX.CFB.read(new Uint8Array(await file.arrayBuffer()), { type: 'array' });
+    const out = [];
+    zip.FullPaths.forEach((path, i) => {
+      const e = zip.FileIndex[i];
+      const name = path.split('/').pop();
+      if (!e || e.type !== 2 || !e.content || !/\.(jpe?g|png|gif|webp|bmp)$/i.test(name) || /^__MACOSX|\/\./.test(path)) return;
+      const ext = name.split('.').pop().toLowerCase().replace('jpg', 'jpeg');
+      out.push(new File([e.content], name, { type: 'image/' + ext }));
+    });
+    return out.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  }
+  async function expand(files) {
+    const out = [];
+    for (const f of files) {
+      if (isZip(f)) { try { out.push(...await fromZip(f)); } catch {} }
+      else if (isImg(f)) out.push(f);
+    }
+    return out;
+  }
+  // Pictures from the clipboard (Ctrl+V), for example after "Copy image" in an email.
+  function fromPaste(e) {
+    const cd = e.clipboardData; if (!cd) return [];
+    const files = [...(cd.files || [])].filter(isImg);
+    if (files.length) return files;
+    return [...(cd.items || [])].filter(it => it.kind === 'file' && /^image\//.test(it.type)).map(it => it.getAsFile()).filter(Boolean)
+      .map((f, i) => new File([f], f.name && f.name !== 'image.png' ? f.name : `תמונה-מודבקת-${i + 1}.png`, { type: f.type }));
+  }
   function readDrop(dt) {
-    const files = [...(dt.files || [])].filter(isImg);
+    const files = [...(dt.files || [])].filter(f => isImg(f) || isZip(f));
     const urls = [];
     if (!files.length) {
       try {
@@ -46,7 +76,7 @@ const Images = (() => {
   }
   // Pictures dragged from a web page arrive as addresses. A picture that needs a sign-in (like an email attachment) can't be fetched.
   async function fromDrop(got) {
-    const out = [...got.files]; let failed = 0;
+    const out = await expand(got.files); let failed = 0;
     for (const u of got.urls) {
       try {
         const r = await fetch(u, { credentials: 'omit' });
@@ -58,6 +88,6 @@ const Images = (() => {
     }
     return { files: out, failed, other: got.other };
   }
-  const DROP_FAIL = 'את התמונה שנגררה מהדפדפן לא הצלחתי להוריד, כנראה כי היא דורשת כניסה לחשבון (כמו קובץ מצורף במייל). אפשר לשמור אותה למחשב ולגרור משם, או להוריד את הקבצים המצורפים מהמייל.';
-  return { shrink, LIMIT, isImg, readDrop, fromDrop, DROP_FAIL };
+  const DROP_FAIL = 'תמונה מהמייל נעולה בחשבון הגוגל שלך, ולכן אי אפשר לגרור אותה ישר מהדפדפן. אפשר ללחוץ עליה בכפתור הימני, לבחור "העתקת תמונה", וכאן ללחוץ Ctrl+V. להרבה תמונות: "הורדת הכל" במייל, וגוררים לכאן את קובץ ה־zip שירד.';
+  return { shrink, LIMIT, isImg, isZip, expand, fromPaste, readDrop, fromDrop, DROP_FAIL };
 })();

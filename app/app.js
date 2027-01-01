@@ -1,5 +1,5 @@
 'use strict';
-window.PD_WEB_VERSION = '1.7.2';
+window.PD_WEB_VERSION = '1.8.0';
 {
 const $ = id => document.getElementById(id);
 const screens = ['scrHelper', 'scrPhone', 'scrSettings', 'scrHome', 'scrForm', 'scrBulk', 'scrTools'];
@@ -283,7 +283,7 @@ async function openForm(m, data) {
   $('pActive').checked = data.active !== false;
   catValue = (cats.find(c => c.text === data.category) || {}).value || '';
   renderCats(); renderThumbs(); renderPreview();
-  $('picHint').textContent = m === 'edit' && slots.some(x => x.url) ? 'אפשר לגרור תמונות לכל מקום במסך. לחיצה על תמונה מחליפה אותה, והכוכב על תמונה חדשה הופך אותה לראשית.' : 'אפשר לגרור תמונות לכל מקום במסך, גם מתיקייה וגם מדף באינטרנט. הכוכב בוחר איזו תמונה תהיה הראשית.';
+  $('picHint').textContent = m === 'edit' && slots.some(x => x.url) ? 'גוררים תמונות או קובץ zip לכל מקום במסך, או מעתיקים תמונה ולוחצים Ctrl+V. לחיצה על תמונה מחליפה אותה, והכוכב על תמונה חדשה הופך אותה לראשית.' : 'גוררים תמונות או קובץ zip לכל מקום במסך, או מעתיקים תמונה (גם ממייל) ולוחצים Ctrl+V. הכוכב בוחר איזו תמונה תהיה הראשית.';
   $('btnPublish').textContent = m === 'new' ? 'פרסום באתר' : 'שמירת השינויים';
   show('scrForm'); scrollTo(0, 0); (m === 'new' && !data.sku ? $('pSku') : $('pName')).focus();
 }
@@ -355,7 +355,17 @@ async function addFiles(picked) {
   if (extra > 0) toast(`נכנסו ${n} תמונות. לכל מוצר יש מקום ל־6 תמונות, אז ${extra} לא נכנסו.`);
   return n;
 }
-$('files').onchange = async () => { const picked = [...$('files').files]; $('files').value = ''; await addFiles(picked); };
+$('files').onchange = async () => { const picked = [...$('files').files]; $('files').value = ''; await addFiles(await Images.expand(picked)); };
+// Ctrl+V on the product screen adds the copied picture, for example after "Copy image" in an email.
+document.addEventListener('paste', async e => {
+  if ($('scrForm').classList.contains('off')) return;
+  if (e.target && /^(INPUT|TEXTAREA)$/.test(e.target.tagName) && !(e.clipboardData?.files || []).length) return;
+  const files = Images.fromPaste(e);
+  if (!files.length) return;
+  e.preventDefault();
+  if (!slots.some(x => !x.url && !x.file)) { toast('כל 6 המקומות לתמונות תפוסים. אפשר למחוק תמונה או ללחוץ על תמונה כדי להחליף אותה.'); return; }
+  replaceSlot = 0; await addFiles(files);
+});
 // Pictures can be dragged anywhere on the product screen: from a folder, or from a web page.
 (() => {
   const scr = $('scrForm'); let depth = 0;
@@ -370,8 +380,8 @@ $('files').onchange = async () => { const picked = [...$('files').files]; $('fil
     replaceSlot = 0;
     const r = await Images.fromDrop(got);
     if (r.files.length) await addFiles(r.files);
-    if (r.failed) toast(Images.DROP_FAIL);
-    else if (!r.files.length) toast('מה שנגרר הוא לא תמונה. אפשר לגרור קובצי JPG או PNG.');
+    if (r.failed || (!r.files.length && got.urls.length)) toast(Images.DROP_FAIL);
+    else if (!r.files.length) toast('מה שנגרר הוא לא תמונה. אפשר לגרור קובצי JPG או PNG, או קובץ zip של תמונות.');
   });
 })();
 // Makes a picture the main one (place 1). Pictures already on the site stay where they are,

@@ -209,15 +209,27 @@ async function renderCards() {
     const row = D.rows[+z.dataset.i];
     z.ondragover = e => { e.preventDefault(); e.stopPropagation(); z.classList.add('over'); };
     z.ondragleave = () => z.classList.remove('over');
+    z.onmouseenter = () => { activeCard = +z.dataset.i; };
     z.ondrop = async e => { e.preventDefault(); e.stopPropagation(); z.classList.remove('over'); const got = Images.readDrop(e.dataTransfer); PD.busy(true, 'מקטין תמונות…'); const r = await Images.fromDrop(got); await addPics(row, r.files); PD.busy(false); save(); renderCards(); if (r.failed) PD.toast(Images.DROP_FAIL); };
   });
-  const pick = i => { const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.multiple = true; inp.onchange = async () => { PD.busy(true, 'מקטין תמונות…'); await addPics(D.rows[i], inp.files); PD.busy(false); save(); renderCards(); }; inp.click(); };
+  const pick = i => { activeCard = i; const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*,.zip'; inp.multiple = true; inp.onchange = async () => { PD.busy(true, 'מקטין תמונות…'); await addPics(D.rows[i], await Images.expand(inp.files)); PD.busy(false); save(); renderCards(); }; inp.click(); };
   $('bkCards').querySelectorAll('.bkempty,.bkadd').forEach(b => b.onclick = () => pick(+b.dataset.i));
   $('bkCards').querySelectorAll('.st').forEach(b => b.onclick = () => { const r = D.rows[+b.dataset.i], j = +b.dataset.j; if (j) { const [p] = r.pics.splice(j, 1); r.pics.unshift(p); save(); renderCards(); } });
   $('bkCards').querySelectorAll('.rm').forEach(b => b.onclick = () => { const r = D.rows[+b.dataset.i]; const [p] = r.pics.splice(+b.dataset.j, 1); DB.del('pics', p.id).catch(() => {}); save(); renderCards(); });
   const missing = rows.filter(r => r.status !== 'done' && !r.pics.length).length, ok = toPublish().length;
   bar('לתצוגה מקדימה', 'חזרה לאקסל', missing ? `ל־${missing} מוצרים עוד אין תמונות. הם לא יפורסמו עד שיהיו להם תמונות.` : 'לכל המוצרים יש תמונות.', ok > 0);
 }
+// Ctrl+V adds a copied picture to the card the mouse is on (or the last card used).
+let activeCard = -1;
+document.addEventListener('paste', async e => {
+  if ($('scrBulk').classList.contains('off') || D?.step !== 2) return;
+  const files = Images.fromPaste(e); if (!files.length) return;
+  e.preventDefault();
+  const row = D.rows[activeCard];
+  if (!row || row.status === 'done') { PD.toast('מצביעים עם העכבר על הכרטיס של המוצר, ואז לוחצים Ctrl+V.'); return; }
+  PD.busy(true, 'מקטין תמונות…'); const n = await addPics(row, files); PD.busy(false); save(); renderCards();
+  PD.toast(`${n} תמונות נוספו ל${row.name}`);
+});
 // Dropping many pictures anywhere on the page: each goes to the product whose SKU starts its file name.
 $('bk2').ondragover = e => { if (D?.step === 2) e.preventDefault(); };
 $('bk2').ondrop = async e => {
