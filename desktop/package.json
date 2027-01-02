@@ -1,7 +1,7 @@
 {
   "name": "product-desk",
   "productName": "Product Desk",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "ניהול מוצרים",
   "main": "src/main.js",
   "author": "roip27",
