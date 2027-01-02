@@ -134,6 +134,18 @@ const handlers = {
     return doFetch(url, { method: 'POST', body: fd });
   },
   async deleteProduct({ id }) { return deleteViaPortal(id); },
+  // A product picture from the store, so it can be enlarged, downloaded or made the main picture.
+  // Only the store's own product pictures, and only pictures.
+  async picture({ url }) {
+    let x; try { x = new URL(url); } catch { throw new Error('blocked-url'); }
+    if (!MGMT_ORIGIN || x.origin !== MGMT_ORIGIN || !/^\/Shops\/[\w-]+\/products\/\d+\/[^\/]+$/.test(x.pathname)) throw new Error('blocked-url');
+    let r; try { r = await session.defaultSession.fetch(x.href, { cache: 'no-store' }); } catch { throw new Error('NO_NET'); }
+    const type = (r.headers.get('content-type') || '').split(';')[0].trim();
+    if (r.status !== 200 || !/^image\//.test(type)) throw new Error('not-picture');
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.length > 15e6) throw new Error('too-big');
+    return { b64: buf.toString('base64'), type };
+  },
   // A portal page as the browser shows it after its own scripts ran (read only).
   async rendered({ url, waitMs = 2500 }) {
     if (!allowedUrl(url)) throw new Error('blocked-url');

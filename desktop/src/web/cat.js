@@ -70,7 +70,7 @@ function drawList() {
       <div class="celrow head"><span><input type="checkbox" id="ceAll" ${selAll ? 'checked' : ''} aria-label="בחירת הכל"></span><span>תמונות</span><span>מק"ט</span><span>שם</span><span>מחיר</span><span>באתר</span><span>תיאור</span></div>
       ${rows.length ? rows.map(p => `<div class="celrow${chosen.has(p.id) ? ' on' : ''}" data-id="${p.id}">
         <span><input type="checkbox" class="cepick" ${chosen.has(p.id) ? 'checked' : ''} aria-label="בחירה"></span>
-        <span class="cestrip">${thumbs(p)}</span>
+        <span class="cestrip${(p.pics || []).length ? ' view' : ''}" title="${(p.pics || []).length ? 'לחיצה מגדילה את התמונות' : ''}">${thumbs(p)}</span>
         <span class="muted">${esc(p.sku)}</span>
         <b>${esc(p.name)}</b>
         <span>${Number(p.sale) > 0 ? `<b class="blue">${money(p.sale)}</b> <s class="muted small">${money(p.price)}</s>` : `<b>${money(p.price)}</b>`}</span>
@@ -83,6 +83,7 @@ function drawList() {
   $('ceBody').querySelectorAll('.cechip').forEach(b => b.onclick = () => { filter = b.dataset.f; drawList(); });
   const qi = $('ceQ'); qi.oninput = () => { q = qi.value; const pos = qi.selectionStart; drawList(); const n = $('ceQ'); n.focus(); n.setSelectionRange(pos, pos); };
   $('ceAll').onchange = () => { const on = $('ceAll').checked; rows.forEach(p => on ? chosen.add(p.id) : chosen.delete(p.id)); drawList(); };
+  $('ceBody').querySelectorAll('.cestrip.view').forEach(el => el.onclick = e => { e.stopPropagation(); const p = Portal.allProducts().find(x => x.id === +el.closest('.celrow').dataset.id); if (p) PD.viewPics(p.pics); });
   $('ceBody').querySelectorAll('.celrow[data-id]').forEach(el => el.onclick = e => {
     const id = +el.dataset.id;
     if (e.target.tagName === 'INPUT') { e.target.checked ? chosen.add(id) : chosen.delete(id); }
@@ -137,18 +138,22 @@ async function loadPics() {
 
 // ---------------- editing model ----------------
 function fresh(p) {
-  const slots = Array.from({ length: 6 }, () => ({ url: '', file: null, preview: '', remove: false }));
+  const slots = Array.from({ length: 6 }, () => ({ url: '', file: null, preview: '', remove: false, moved: 0 }));
   (p.pics || []).forEach((u, i) => { const n = (p.picSlots && p.picSlots[i]) || i + 1; if (n >= 1 && n <= 6) slots[n - 1].url = u; });
   return { p, e: { name: p.name || '', price: p.price || '', sale: Number(p.sale) > 0 ? String(p.sale) : '', desc: p.descText || '', active: !!p.active, cat: p.category }, slots, del: false };
 }
 const uploads = r => r.slots.map((x, i) => x.file ? { slot: i + 1, file: x.file } : null).filter(Boolean);
 const removes = r => r.slots.map((x, i) => x.remove && x.url && !x.file ? i + 1 : 0).filter(Boolean);
 function picNote(r) {
-  const u = uploads(r), rm = removes(r), parts = [], nm = n => n === 1 ? 'הראשית' : 'תמונה ' + n;
-  const rep = u.filter(x => r.slots[x.slot - 1].url), add = u.filter(x => !r.slots[x.slot - 1].url);
+  const s = r.slots, parts = [], nm = n => n === 1 ? 'הראשית' : 'תמונה ' + n;
+  const newIn = s.map((x, i) => x.file && !x.moved ? i + 1 : 0).filter(Boolean);
+  const oldMainMoved = s.some((x, i) => i > 0 && x.file && x.moved === 1);
+  if (s[0].file && s[0].moved) parts.push(`תמונה ${s[0].moved} תהיה הראשית`);
+  else if (s[0].file && oldMainMoved) parts.push('התמונה החדשה תהיה הראשית');
+  const add = newIn.filter(n => !s[n - 1].url && !(n === 1 && oldMainMoved)), rp = newIn.filter(n => s[n - 1].url && !(n === 1 && oldMainMoved));
   if (add.length) parts.push(add.length === 1 ? 'תמונה חדשה אחת' : `${add.length} תמונות חדשות`);
-  if (rep.length) parts.push('הוחלפו: ' + rep.map(x => nm(x.slot)).join(', '));
-  if (rm.length) parts.push('יימחקו: ' + rm.map(nm).join(', '));
+  if (rp.length) parts.push('הוחלפו: ' + rp.map(nm).join(', '));
+  const rm = removes(r); if (rm.length) parts.push('יימחקו: ' + rm.map(nm).join(', '));
   return parts.join(' · ');
 }
 function changes(r) {
@@ -202,12 +207,13 @@ function quick(a, arg) {
 function startEdit() { E = inCat().filter(p => chosen.has(p.id)).map(fresh); drawEdit(); }
 function slotHtml(r, ri, x, i) {
   const img = x.preview || x.url; if (!img) return '';
-  const main = i === 0;
-  const badges = (main ? '<span class="cebadge main">ראשית</span>' : '') + (x.file ? `<span class="cebadge new">${x.url ? 'מחליפה' : 'חדשה'}</span>` : '');
+  const main = i === 0, fresh = x.file && !x.moved;
+  const badges = (main ? '<span class="cebadge main">ראשית</span>' : '') + (fresh ? `<span class="cebadge new">${x.url ? 'מחליפה' : 'חדשה'}</span>` : '');
   const btns = x.remove ? `<button type="button" class="cepb undo" data-a="keep" title="להשאיר">↺</button>`
-    : (x.file ? `<button type="button" class="cepb" data-a="undo" title="ביטול התמונה החדשה">✕</button>` : `<button type="button" class="cepb rm" data-a="rm" title="מחיקת התמונה">✕</button>`)
-      + (!main && x.file ? `<button type="button" class="cepb star" data-a="main" title="לעשות ראשית">★</button>` : '');
-  return `<div class="ceslot${main ? ' big' : ''}${x.remove ? ' gone' : ''}" data-r="${ri}" data-s="${i}"><div class="ceimg" style="background-image:url('${esc(img)}')" title="לחיצה מחליפה את התמונה">${btns}${badges}</div>${x.remove ? '<span class="small no">תימחק בשמירה</span>' : ''}</div>`;
+    : (fresh ? `<button type="button" class="cepb" data-a="undo" title="ביטול התמונה החדשה">✕</button>` : `<button type="button" class="cepb rm" data-a="rm" title="מחיקת התמונה">✕</button>`)
+      + `<button type="button" class="cepb rep" data-a="rep" title="החלפה בתמונה אחרת">⟳</button>`
+      + (!main ? `<button type="button" class="cepb star" data-a="main" title="לעשות ראשית">★</button>` : '');
+  return `<div class="ceslot${main ? ' big' : ''}${x.remove ? ' gone' : ''}" data-r="${ri}" data-s="${i}"><div class="ceimg" style="background-image:url('${esc(img)}')" title="לחיצה מגדילה">${btns}${badges}</div>${x.remove ? '<span class="small no">תימחק בשמירה</span>' : ''}</div>`;
 }
 function cardHtml(r, ri) {
   const e = r.e, ch = changes(r), bad = problem(r), p = r.p;
@@ -221,6 +227,7 @@ function cardHtml(r, ri) {
         ${ch.length && !r.del ? `<span class="tag blue">${ch.length === 1 ? 'שינוי אחד' : ch.length + ' שינויים'}</span><button type="button" class="linkbtn" data-undoall="1">ביטול השינויים</button>` : ''}
         ${bad ? `<span class="tag warn">${esc(bad)}</span>` : ''}
         <span class="sp"></span>
+        ${r.slots.some(x => x.url) ? `<button type="button" class="btn small" data-dl="1" title="שומר במחשב את התמונות שיש היום באתר">⬇ הורדת התמונות</button>` : ''}
         ${r.del ? `<span class="tag bad">יימחק בשמירה</span><button type="button" class="btn small" data-undel="1">ביטול המחיקה</button>` : `<button type="button" class="btn small danger-soft" data-del="1">מחיקת המוצר</button>`}
       </div>
       <div class="cegrid">
@@ -237,7 +244,7 @@ function cardHtml(r, ri) {
 function drawEdit() {
   step = 2;
   head('עריכת קטגוריה', `${cat} · עורכים ${E.length === 1 ? 'מוצר אחד' : E.length + ' מוצרים'}`);
-  $('ceBody').innerHTML = `<div class="note">★ הופך תמונה חדשה לראשית, ✕ מוחק תמונה, לחיצה על תמונה מחליפה אותה, ובמשבצת + גוררים או מדביקים תמונות. המק"ט נעול. שום דבר לא משתנה באתר עד "שמירה".</div>` + E.map(cardHtml).join('');
+  $('ceBody').innerHTML = `<div class="note">לחיצה על תמונה מגדילה אותה. ★ הופך תמונה לראשית, ⟳ מחליף אותה, ✕ מוחק, ובמשבצת + גוררים או מדביקים תמונות. המק"ט נעול. שום דבר לא משתנה באתר עד "שמירה".</div>` + E.map(cardHtml).join('');
   wireEdit(); editBar();
 }
 function editBar() {
@@ -269,18 +276,22 @@ function wireEdit() {
   body.querySelectorAll('[data-undel]').forEach(b => b.onclick = () => { const ri = idx(b); E[ri].del = false; redrawCard(ri); });
   body.querySelectorAll('[data-undoall]').forEach(b => b.onclick = () => { const ri = idx(b); E[ri] = fresh(E[ri].p); redrawCard(ri); });
   body.querySelectorAll('.ceslot .cepb').forEach(b => b.onclick = async ev => {
-    ev.stopPropagation(); const s = b.closest('.ceslot'), ri = +s.dataset.r, i = +s.dataset.s, r = E[ri], x = r.slots[i];
-    if (b.dataset.a === 'rm') x.remove = true;
+    ev.stopPropagation();
+    const s = b.closest('.ceslot'), ri = +s.dataset.r, i = +s.dataset.s, r = E[ri], x = r.slots[i];
+    if (r.del) return;
+    if (b.dataset.a === 'rm') { if (x.file) { x.file = null; x.preview = ''; x.moved = 0; } x.remove = !!x.url; }
     else if (b.dataset.a === 'keep') x.remove = false;
-    else if (b.dataset.a === 'undo') { x.file = null; x.preview = ''; }
-    else if (b.dataset.a === 'main') {
-      const a0 = r.slots[0];
-      if (a0.url && !a0.file && !a0.remove && !await PD.ask('התמונה הראשית שיש היום באתר תוחלף בתמונה הזאת כשתשמרו. להמשיך?')) return;
-      [a0.file, x.file] = [x.file, a0.file]; [a0.preview, x.preview] = [x.preview, a0.preview]; if (a0.url) a0.remove = false;
-    }
+    else if (b.dataset.a === 'undo') { x.file = null; x.preview = ''; x.moved = 0; }
+    else if (b.dataset.a === 'rep') { pickFor = { ri, slot: i }; $('ceFiles').multiple = false; $('ceFiles').click(); return; }
+    else if (b.dataset.a === 'main') { await makeMain(r, i); }
     redrawCard(ri);
   });
-  body.querySelectorAll('.ceslot .ceimg').forEach(d => d.onclick = () => { const s = d.closest('.ceslot'); if (E[+s.dataset.r].del) return; pickFor = { ri: +s.dataset.r, slot: +s.dataset.s }; $('ceFiles').multiple = false; $('ceFiles').click(); });
+  body.querySelectorAll('.ceslot .ceimg').forEach(d => d.onclick = () => {
+    const s = d.closest('.ceslot'), r = E[+s.dataset.r], shown = r.slots.filter(x => (x.preview || x.url) && !x.remove);
+    const me = r.slots[+s.dataset.s];
+    PD.viewPics(shown.map(x => x.preview || x.url), Math.max(0, shown.indexOf(me)));
+  });
+  body.querySelectorAll('[data-dl]').forEach(b => b.onclick = () => downloadPics(E[idx(b)]));
   body.querySelectorAll('.ceadd').forEach(b => b.onclick = () => { pickFor = { ri: +b.dataset.r, slot: -1 }; $('ceFiles').multiple = true; $('ceFiles').click(); });
   body.querySelectorAll('.cecard').forEach(el => {
     el.onmouseenter = () => { activeCard = +el.dataset.r; };
@@ -294,6 +305,52 @@ function wireEdit() {
     };
   });
 }
+// A picture that is on the site today, as a file, so it can move to another place.
+const siteFile = (r, x, i) => Portal.pictureFile(x.url, `${r.p.sku || r.p.id}-${i + 1}.jpg`).then(Images.shrink);
+// Swaps a picture with the main one. Pictures that are on the site are read from it and uploaded again in their new places.
+async function makeMain(r, i) {
+  const a0 = r.slots[0], x = r.slots[i];
+  if (x.remove || !(x.file || x.url)) return;
+  let fx, f0 = null;
+  PD.busy(true, 'מכין את התמונות…');
+  try {
+    fx = x.file || await siteFile(r, x, i);
+    if (a0.file) f0 = a0.file; else if (a0.url && !a0.remove) f0 = await siteFile(r, a0, 0);
+  } catch (e) { PD.busy(false); PD.toast(PD.errText(e)); return; }
+  PD.busy(false);
+  const mx = x.file ? x.moved : i + 1, m0 = a0.file ? a0.moved : (f0 ? 1 : 0);
+  const p0 = a0.file ? a0.preview : '';
+  a0.file = fx; a0.preview = x.file ? x.preview : URL.createObjectURL(fx); a0.moved = mx; a0.remove = false;
+  if (f0) { x.file = f0; x.preview = p0 || URL.createObjectURL(f0); x.moved = m0; x.remove = false; }
+  else { x.file = null; x.preview = ''; x.moved = 0; x.remove = !!x.url; }
+  // A picture that went back to its own place is simply kept.
+  r.slots.forEach((y, k) => { if (y.file && y.moved === k + 1) { y.file = null; y.preview = ''; y.moved = 0; } });
+}
+// Saves the product's pictures as they are on the site today: one picture as is, more in one zip file.
+async function downloadPics(r) {
+  const have = r.slots.map((x, i) => x.url ? [x, i] : null).filter(Boolean);
+  if (!have.length) return;
+  const safe = t => String(t || '').replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 60);
+  const base = safe(r.p.sku) || ('מוצר ' + r.p.id);
+  // Names inside a zip stay in English letters, since Windows shows other letters there as gibberish. Picture 1 is the main one.
+  const ascii = String(r.p.sku || '').replace(/[^\w.-]+/g, '') || ('product-' + r.p.id);
+  PD.busy(true, 'מוריד את התמונות מהאתר…');
+  try {
+    const files = [];
+    for (const [x, i] of have) {
+      const f = await Portal.pictureFile(x.url);
+      const ext = (f.type.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
+      files.push({ name: `${base}-${i + 1}.${ext}`, inZip: `${ascii}-${i + 1}.${ext}`, f });
+    }
+    if (files.length === 1) PD.download(files[0].f, files[0].name);
+    else {
+      const z = XLSX.CFB.utils.cfb_new();
+      for (const { inZip, f } of files) XLSX.CFB.utils.cfb_add(z, inZip, new Uint8Array(await f.arrayBuffer()));
+      PD.download(new Blob([XLSX.CFB.write(z, { fileType: 'zip', type: 'array' })], { type: 'application/zip' }), `${base} ${safe(r.p.name)} - תמונות.zip`);
+    }
+  } catch (e) { PD.toast(PD.errText(e)); }
+  PD.busy(false);
+}
 async function addFiles(ri, files, slot) {
   const r = E[ri]; if (!r || r.del) return;
   files = [...files].filter(Images.isImg); if (!files.length) return;
@@ -302,7 +359,7 @@ async function addFiles(ri, files, slot) {
   if (!files.length) { PD.toast('כל 6 המקומות לתמונות תפוסים. אפשר למחוק תמונה או ללחוץ על תמונה כדי להחליף אותה.'); return; }
   PD.busy(true, 'מקטין תמונות…');
   for (let k = 0; k < files.length; k++) {
-    try { const out = await Images.shrink(files[k]); const x = r.slots[targets[k]]; x.file = out; x.preview = URL.createObjectURL(out); x.remove = false; }
+    try { const out = await Images.shrink(files[k]); const x = r.slots[targets[k]]; x.file = out; x.preview = URL.createObjectURL(out); x.remove = false; x.moved = 0; }
     catch { PD.toast(`לא הצלחתי להשתמש בתמונה ${files[k].name}`); }
   }
   PD.busy(false); redrawCard(ri);

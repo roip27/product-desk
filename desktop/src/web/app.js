@@ -1,5 +1,5 @@
 'use strict';
-window.PD_WEB_VERSION = '2.0.0';
+window.PD_WEB_VERSION = '2.1.0';
 {
 const $ = id => document.getElementById(id);
 const screens = ['scrHelper', 'scrPhone', 'scrSettings', 'scrHome', 'scrForm', 'scrBulk', 'scrTools', 'scrCat'];
@@ -22,7 +22,9 @@ const ERR = {
   INDEX_NOT_READY: 'רשימת המק"טים עוד לא מוכנה, ולכן לא יצרתי מוצר חדש.',
   SESSION_LOST: 'החיבור לפורטל נפל. כדאי לנסות שוב.',
   NEEDS_INSTALL: 'מחיקת תמונה צריכה את גרסת התוכנה 1.2 ומעלה. שום דבר לא נשמר.',
-  NO_PIC_DELETE: 'הפורטל לא מחק את התמונה, ולכן לא שמרתי את השינויים.'
+  NO_PIC_DELETE: 'הפורטל לא מחק את התמונה, ולכן לא שמרתי את השינויים.',
+  NEEDS_13: 'הפעולה הזאת צריכה את גרסת התוכנה 1.3. שום דבר לא השתנה.',
+  NO_PICTURE: 'לא הצלחתי לקרוא את התמונה מהאתר. כדאי לנסות שוב.'
 };
 const errText = e => ERR[e?.message] || 'משהו לא הצליח. כדאי לנסות שוב.';
 
@@ -460,7 +462,17 @@ $('btnPublish').onclick = async () => {
 $('btnNew').onclick = () => { $('found').classList.add('off'); openForm('new', { sku: $('sku').value.trim() && !current ? $('sku').value.trim() : '' }).then(() => { if ($('pSku').value) checkNewSku(); }); };
 
 // Shared with the bulk-add screens (bulk.js).
-window.PD = { show, toast, busy, ask, esc, errText, recent, NOT_READY, connectAndIndex, async cats() { if (!cats.length) cats = await Portal.categories(); return cats; } };
+// Pictures shown big, one at a time, with arrows between them.
+let pvList = [], pvAt = 0;
+function pvDraw() { $('pvImg').src = pvList[pvAt] || ''; $('pvCount').textContent = pvList.length > 1 ? `${pvAt + 1} מתוך ${pvList.length}` : ''; $('pvPrev').hidden = $('pvNext').hidden = pvList.length < 2; }
+function viewPics(urls, start = 0) { pvList = (urls || []).filter(Boolean); if (!pvList.length) return; pvAt = Math.max(0, Math.min(start, pvList.length - 1)); pvDraw(); $('dlgPic').showModal(); }
+{ const d = $('dlgPic'), step = k => { pvAt = (pvAt + k + pvList.length) % pvList.length; pvDraw(); };
+  $('pvNext').onclick = e => { e.stopPropagation(); step(1); }; $('pvPrev').onclick = e => { e.stopPropagation(); step(-1); };
+  $('pvClose').onclick = () => d.close(); d.onclick = e => { if (e.target === d) d.close(); };
+  d.onkeydown = e => { if (e.key === 'ArrowLeft') step(1); if (e.key === 'ArrowRight') step(-1); }; }
+// Saves a file the program made, with the normal "save as" window.
+function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
+window.PD = { viewPics, download, show, toast, busy, ask, esc, errText, recent, NOT_READY, connectAndIndex, async cats() { if (!cats.length) cats = await Portal.categories(); return cats; } };
 start();
 Bridge.call('updateInfo').then(u => { if (u && u.newer) { $('updateBar').classList.remove('off'); $('btnUpdate').onclick = () => Bridge.call('openDownload').catch(() => {}); } }).catch(() => {});
 }

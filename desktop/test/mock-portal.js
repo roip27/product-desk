@@ -50,9 +50,23 @@ function picForms(id) {
 }
 function read(req) { return new Promise(r => { const b = []; req.on('data', c => b.push(c)); req.on('end', () => r(Buffer.concat(b))); }); }
 
+function pngOf(name) {
+  const zlib = require('zlib'); const W = 60, H = 45; let h = 0; for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const rgb = [h & 255, (h >> 8) & 255, (h >> 16) & 255]; const raw = Buffer.alloc((W * 3 + 1) * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) rgb.forEach((v, k) => raw[y * (W * 3 + 1) + 1 + x * 3 + k] = v);
+  const crcT = []; for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; crcT[n] = c >>> 0; }
+  const crc = b => { let c = 0xffffffff; for (const x of b) c = crcT[(c ^ x) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const chunk = (t, d) => { const l = Buffer.alloc(4); l.writeUInt32BE(d.length); const td = Buffer.concat([Buffer.from(t), d]); const c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([l, td, c]); };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4); ihdr[8] = 8; ihdr[9] = 2;
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
 const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://x');
   const send = (code, html, headers = {}) => { res.writeHead(code, { 'Content-Type': 'text/html; charset=windows-1255', ...headers }); res.end(enc1255(html)); };
+  // Public product pictures: a small picture in a colour that depends on its name.
+  { const m = u.pathname.match(/^\/Shops\/shop_1\/products\/(\d+)\/(picture_\d+\.jpg)$/);
+    if (m) { const p = products[m[1]]; if (!p || !(p.pics || []).includes(m[2])) return send(404, 'no');
+      log.push('picture get ' + m[1] + '/' + m[2]); res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(pngOf(m[2])); } }
   if (!u.pathname.startsWith('/mgmt/')) return send(404, 'no');
   const auth = req.headers.authorization || '';
   const [gu, gp] = Buffer.from(auth.replace(/^Basic /, ''), 'base64').toString().split(':');

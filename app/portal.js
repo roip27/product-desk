@@ -408,5 +408,14 @@ const Portal = (() => {
     return { text: L.join('\n'), extra: X.join('\n\n') };
   }
   const readLive = readProduct;
-  return { readLive, pictureMap, allProducts, needsFull, diagnose, init, ensureSession, categories, updateIndex, loadIndex, findSku, refreshOne, editProduct, createProduct, deleteProduct, siteLink, norm };
+  // A picture from the store as a file (program 1.3 and up).
+  async function pictureFile(url, name) {
+    let r;
+    try { r = await Bridge.call('picture', { url }); }
+    catch (e) { if (e.message === 'not-allowed') throw new Error('NEEDS_13'); if (e.message === 'NO_NET') throw e; throw new Error('NO_PICTURE'); }
+    const bin = atob(r.b64), a = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i);
+    return new File([a], name || decodeURIComponent(String(url).split('/').pop()), { type: r.type });
+  }
+  return { pictureFile, readLive, pictureMap, allProducts, needsFull, diagnose, init, ensureSession, categories, updateIndex, loadIndex, findSku, refreshOne, editProduct, createProduct, deleteProduct, siteLink, norm };
 })();
