@@ -50,6 +50,7 @@ function picForms(id) {
 }
 function read(req) { return new Promise(r => { const b = []; req.on('data', c => b.push(c)); req.on('end', () => r(Buffer.concat(b))); }); }
 
+const state = { cors: false };
 function pngOf(name) {
   const zlib = require('zlib'); const W = 60, H = 45; let h = 0; for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   const rgb = [h & 255, (h >> 8) & 255, (h >> 16) & 255]; const raw = Buffer.alloc((W * 3 + 1) * H);
@@ -66,7 +67,7 @@ const server = http.createServer(async (req, res) => {
   // Public product pictures: a small picture in a colour that depends on its name.
   { const m = u.pathname.match(/^\/Shops\/shop_1\/products\/(\d+)\/(picture_\d+\.jpg)$/);
     if (m) { const p = products[m[1]]; if (!p || !(p.pics || []).includes(m[2])) return send(404, 'no');
-      log.push('picture get ' + m[1] + '/' + m[2]); res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(pngOf(m[2])); } }
+      log.push('picture get ' + m[1] + '/' + m[2]); res.writeHead(200, { 'Content-Type': 'image/png', ...(state.cors ? { 'Access-Control-Allow-Origin': '*' } : {}) }); return res.end(pngOf(m[2])); } }
   if (!u.pathname.startsWith('/mgmt/')) return send(404, 'no');
   const auth = req.headers.authorization || '';
   const [gu, gp] = Buffer.from(auth.replace(/^Basic /, ''), 'base64').toString().split(':');
@@ -112,5 +113,5 @@ const server = http.createServer(async (req, res) => {
   if (pg === 'new_product') return send(200, page('new', productForm('/mgmt/products/new_product_function.php', {}, '') + picForms('')));
   send(404, 'nf');
 });
-module.exports = { server, log, products, GATE, FORM };
+module.exports = { server, log, products, GATE, FORM, state };
 if (require.main === module) server.listen(8765, () => console.log('mock on 8765'));

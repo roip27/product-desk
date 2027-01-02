@@ -316,7 +316,14 @@ async function makeMain(r, i) {
   try {
     fx = x.file || await siteFile(r, x, i);
     if (a0.file) f0 = a0.file; else if (a0.url && !a0.remove) f0 = await siteFile(r, a0, 0);
-  } catch (e) { PD.busy(false); PD.toast(PD.errText(e)); return; }
+  } catch (e) {
+    PD.busy(false);
+    if (e.message !== 'NEEDS_FILE') { PD.toast(PD.errText(e)); return; }
+    // The store doesn't let the screens read its picture files. The closest way: save the picture from the browser and bring it back as a file.
+    const which = x.file ? a0 : x;
+    if (await PD.ask('כדי להפוך לראשית תמונה שכבר באתר, התוכנה צריכה את הקובץ שלה, והאתר לא נותן לה לקרוא אותו. אפשר לפתוח את התמונה בכרום, לשמור אותה, ואז ללחוץ ⟳ על התמונה הראשית ולבחור את הקובץ ששמרת. לפתוח אותה בכרום?')) window.open(which.url, '_blank');
+    return;
+  }
   PD.busy(false);
   const mx = x.file ? x.moved : i + 1, m0 = a0.file ? a0.moved : (f0 ? 1 : 0);
   const p0 = a0.file ? a0.preview : '';
@@ -348,7 +355,15 @@ async function downloadPics(r) {
       for (const { inZip, f } of files) XLSX.CFB.utils.cfb_add(z, inZip, new Uint8Array(await f.arrayBuffer()));
       PD.download(new Blob([XLSX.CFB.write(z, { fileType: 'zip', type: 'array' })], { type: 'application/zip' }), `${base} ${safe(r.p.name)} - תמונות.zip`);
     }
-  } catch (e) { PD.toast(PD.errText(e)); }
+  } catch (e) {
+    if (e.message === 'NEEDS_FILE') {
+      // The store doesn't let the screens read its picture files: open them in the normal browser, where they can be saved.
+      PD.busy(false);
+      if (await PD.ask(`האתר לא נותן לתוכנה לשמור את התמונות ישירות. אפשר לפתוח ${have.length === 1 ? 'את התמונה' : `את ${have.length} התמונות`} בכרום, ושם לשמור בלחיצה ימנית ו"שמירת התמונה בשם". לפתוח בכרום?`)) have.forEach(([x]) => window.open(x.url, '_blank'));
+      return;
+    }
+    PD.toast(PD.errText(e));
+  }
   PD.busy(false);
 }
 async function addFiles(ri, files, slot) {

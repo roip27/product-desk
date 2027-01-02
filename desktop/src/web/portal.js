@@ -408,14 +408,27 @@ const Portal = (() => {
     return { text: L.join('\n'), extra: X.join('\n\n') };
   }
   const readLive = readProduct;
-  // A picture from the store as a file (program 1.3 and up).
+  // A picture from the store as a file.
+  // Program 1.3 reads it itself. Without it the screens try to read it straight from the store,
+  // at the portal's address and at the site's address; that works only if the store allows it.
+  const toFile = (blob, url, name) => new File([blob], name || decodeURIComponent(String(url).split('/').pop()), { type: blob.type || 'image/jpeg' });
   async function pictureFile(url, name) {
-    let r;
-    try { r = await Bridge.call('picture', { url }); }
-    catch (e) { if (e.message === 'not-allowed') throw new Error('NEEDS_13'); if (e.message === 'NO_NET') throw e; throw new Error('NO_PICTURE'); }
-    const bin = atob(r.b64), a = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i);
-    return new File([a], name || decodeURIComponent(String(url).split('/').pop()), { type: r.type });
+    try {
+      const r = await Bridge.call('picture', { url });
+      const bin = atob(r.b64), a = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i);
+      return new File([a], name || decodeURIComponent(String(url).split('/').pop()), { type: r.type });
+    } catch (e) { if (e.message === 'NO_NET') throw e; }
+    const tries = [url];
+    try { if (SITE) { const u = new URL(url), s = new URL(SITE); if (u.origin !== s.origin) tries.push(s.origin + u.pathname); } } catch {}
+    for (const t of tries) {
+      try {
+        const r = await fetch(t, { mode: 'cors', cache: 'no-store', credentials: 'omit' });
+        const b = r.ok ? await r.blob() : null;
+        if (b && /^image\//.test(b.type)) return toFile(b, url, name);
+      } catch {}
+    }
+    throw new Error('NEEDS_FILE');
   }
   return { pictureFile, readLive, pictureMap, allProducts, needsFull, diagnose, init, ensureSession, categories, updateIndex, loadIndex, findSku, refreshOne, editProduct, createProduct, deleteProduct, siteLink, norm };
 })();

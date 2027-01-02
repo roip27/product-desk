@@ -1,5 +1,5 @@
 'use strict';
-window.PD_WEB_VERSION = '2.1.0';
+window.PD_WEB_VERSION = '2.2.0';
 {
 const $ = id => document.getElementById(id);
 const screens = ['scrHelper', 'scrPhone', 'scrSettings', 'scrHome', 'scrForm', 'scrBulk', 'scrTools', 'scrCat'];
@@ -23,7 +23,7 @@ const ERR = {
   SESSION_LOST: 'החיבור לפורטל נפל. כדאי לנסות שוב.',
   NEEDS_INSTALL: 'מחיקת תמונה צריכה את גרסת התוכנה 1.2 ומעלה. שום דבר לא נשמר.',
   NO_PIC_DELETE: 'הפורטל לא מחק את התמונה, ולכן לא שמרתי את השינויים.',
-  NEEDS_13: 'הפעולה הזאת צריכה את גרסת התוכנה 1.3. שום דבר לא השתנה.',
+  NEEDS_FILE: 'האתר לא נותן לתוכנה לקרוא את קובץ התמונה. שום דבר לא השתנה.',
   NO_PICTURE: 'לא הצלחתי לקרוא את התמונה מהאתר. כדאי לנסות שוב.'
 };
 const errText = e => ERR[e?.message] || 'משהו לא הצליח. כדאי לנסות שוב.';
