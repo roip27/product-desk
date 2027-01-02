@@ -19,13 +19,13 @@
   <button id="btnSettings" class="ghost">הגדרות</button>
 </header>
 
-<div id="updateBar" class="update off"><span>יש גרסה חדשה של התוכנה.</span><button type="button" id="btnUpdate" class="btn primary small">להורדה והתקנה</button></div>
+<div id="updateBar" class="update off"><span id="updateText">יש גרסה חדשה של התוכנה.</span><button type="button" id="btnUpdate" class="btn primary small">להורדה והתקנה</button></div>
 <main>
   <!-- Helper missing -->
   <section id="scrHelper" class="screen off">
     <div class="card narrow">
-      <h1>אין חיבור כרגע</h1>
-      <p class="lead">התוכנה לא הצליחה להתחיל את החיבור לפורטל. כדאי לבדוק שיש אינטרנט וללחוץ "בדיקה שוב". אם זה חוזר, כדאי לסגור את התוכנה ולפתוח אותה מחדש.</p>
+      <h1 id="helperTitle">אין חיבור כרגע</h1>
+      <p class="lead" id="helperText">התוכנה לא הצליחה להתחיל את החיבור לפורטל. כדאי לבדוק שיש אינטרנט וללחוץ "בדיקה שוב". אם זה חוזר, כדאי לסגור את התוכנה ולפתוח אותה מחדש.</p>
       <div class="row">
         <button id="btnRecheck" class="btn primary">בדיקה שוב</button>
       </div>
@@ -301,6 +301,7 @@
 
 <!-- Simple confirm -->
 <dialog id="dlgPic" class="pv"><button type="button" class="pvx" id="pvClose" aria-label="סגירה">✕</button><button type="button" class="pvnav next" id="pvNext" aria-label="התמונה הבאה">‹</button><img id="pvImg" alt=""><button type="button" class="pvnav prev" id="pvPrev" aria-label="התמונה הקודמת">›</button><span id="pvCount"></span></dialog>
+<dialog id="dlgInfo"><h3>ההתקנה יורדת עכשיו בכרום</h3><ol class="steps"><li>כשההורדה בכרום מסתיימת, לוחצים על הקובץ שירד.</li><li>אם Windows מציג "Windows הגן על המחשב", לוחצים "מידע נוסף" ואז "הפעל בכל זאת".</li><li>התוכנה נסגרת, מתעדכנת ונפתחת מחדש. פרטי הכניסה וההגדרות נשארים.</li></ol><p class="muted">מכאן והלאה התוכנה תתעדכן לבד, בלי הורדות.</p><div class="row"><button class="btn primary" id="infoOk">הבנתי</button></div></dialog>
 <dialog id="dlgAsk"><p id="askText" class="b"></p><div class="row"><button class="btn primary" id="askYes">כן</button><button class="btn" id="askNo">ביטול</button></div></dialog>
 
 <dialog id="dlgChanges"><h3 id="chTitle"></h3><p class="muted" id="chWhen"></p><ul id="chList" class="changes"></ul><div class="row"><button class="btn primary" id="chOpen">פתיחת המוצר</button><button class="btn" id="chClose">סגירה</button></div></dialog>

@@ -1,5 +1,5 @@
 'use strict';
-window.PD_WEB_VERSION = '2.2.0';
+window.PD_WEB_VERSION = '2.3.0';
 {
 const $ = id => document.getElementById(id);
 const screens = ['scrHelper', 'scrPhone', 'scrSettings', 'scrHome', 'scrForm', 'scrBulk', 'scrTools', 'scrCat'];
@@ -89,9 +89,13 @@ let helperOk = false, hasCreds = false;
 async function start() {
   recent();
   setConn('', 'בודק חיבור…');
-  try { const r = await Bridge.call('ping'); helperOk = true; hasCreds = r.hasCreds; $('verLine').textContent = `גרסת המסכים ${window.PD_WEB_VERSION} · גרסת התוכנה ${r.version}${location.protocol === 'file:' ? ' · עותק מקומי, בלי אינטרנט' : ''}`; }
+  let r = null;
+  try { r = await Bridge.call('ping'); helperOk = true; hasCreds = r.hasCreds; $('verLine').textContent = `גרסת המסכים ${window.PD_WEB_VERSION} · גרסת התוכנה ${r.version}${location.protocol === 'file:' ? ' · עותק מקומי, בלי אינטרנט' : ''}`; }
   catch { helperOk = false; }
   if (!helperOk) { setConn('bad', 'לא מחובר'); show('scrHelper'); return; }
+  if (!r.configured) { await firstStartAfterUpdate(); return; }
+  if (!r.selfUpdate) keepForUpdate();
+  checkProgramUpdate(r);
   Bridge.call('brand').then(b => { if (b && b.logo) { const el = document.querySelector('.top .logo'); el.innerHTML = ''; const img = new Image(); img.src = b.logo; img.alt = ''; el.appendChild(img); el.classList.add('img'); } }).catch(() => {});
   try { const c = await Portal.init(); if (c.shopName) { $('shopName').textContent = c.shopName; document.title = c.shopName + ' · ניהול מוצרים'; } } catch {}
   if (!hasCreds) { setConn('bad', 'חסרים פרטי כניסה'); openSettings(); return; }
@@ -461,6 +465,62 @@ $('btnPublish').onclick = async () => {
 };
 $('btnNew').onclick = () => { $('found').classList.add('off'); openForm('new', { sku: $('sku').value.trim() && !current ? $('sku').value.trim() : '' }).then(() => { if ($('pSku').value) checkNewSku(); }); };
 
+// ---------- updates of the installed program ----------
+// The program before 1.3 keeps the store's addresses and logo inside itself. The screens keep a copy on this computer,
+// so the program from 1.3 on (which updates itself) can take them over after it is installed.
+const HANDOFF = 'pd-handoff';
+async function keepForUpdate() {
+  try {
+    const c = await Bridge.call('config'), b = await Bridge.call('brand');
+    if (!c || !c.mgmt) return;
+    let icon = '';
+    if (b && b.logo) {
+      const img = new Image(); img.src = b.logo; await img.decode();
+      const cv = document.createElement('canvas'); cv.width = cv.height = 256; const g = cv.getContext('2d');
+      g.fillStyle = '#fff'; g.fillRect(0, 0, 256, 256);
+      const k = Math.min(232 / img.width, 232 / img.height), w = img.width * k, h = img.height * k;
+      g.drawImage(img, (256 - w) / 2, (256 - h) / 2, w, h); icon = cv.toDataURL('image/png');
+    }
+    localStorage.setItem(HANDOFF, JSON.stringify({ config: { mgmt: c.mgmt, portal: c.portal, site: c.site, shopName: c.shopName }, logo: b?.logo || '', icon, at: Date.now() }));
+  } catch {}
+}
+async function firstStartAfterUpdate() {
+  let h = null; try { h = JSON.parse(localStorage.getItem(HANDOFF)); } catch {}
+  show('scrHelper');
+  if (h && h.config && h.config.mgmt) {
+    setConn('', 'מעביר את ההגדרות לגרסה החדשה…');
+    $('helperTitle').textContent = 'הגרסה החדשה מוכנה'; $('helperText').textContent = 'מעביר את ההגדרות של החנות לגרסה החדשה. התוכנה תיסגר ותיפתח מחדש בעוד רגע.';
+    try { const a = await Bridge.call('adoptConfig', h); if (a && a.ok) return; } catch {}
+  }
+  setConn('bad', 'חסרות הגדרות');
+  $('helperTitle').textContent = 'חסרות הגדרות של החנות';
+  $('helperText').textContent = 'בגרסה הזאת עוד לא שמורות במחשב הכתובות של החנות. כדאי להתקין פעם אחת את קובץ ההתקנה המלא שקיבלת ממני.';
+}
+const upBar = (text, label, fn) => { $('updateText').textContent = text; $('btnUpdate').textContent = label; $('btnUpdate').onclick = fn; $('updateBar').classList.remove('off'); };
+const newer = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
+async function checkProgramUpdate(r) {
+  if (location.protocol === 'file:') return;
+  if (r.selfUpdate) {
+    // From 1.3 on: the program downloads and installs its own update.
+    let u = null; try { u = await Bridge.call('updateCheck'); } catch {}
+    if (!u || !u.newer) return;
+    upBar(`יש עדכון לתוכנה (גרסה ${u.version}).`, 'לעדכן עכשיו', async () => {
+      if (!await ask('לעדכן את התוכנה עכשיו? היא תוריד את העדכון, תיסגר ותיפתח מחדש בעוד דקה בערך.')) return;
+      busy(true, 'מוריד ומתקין את העדכון… התוכנה תיסגר ותיפתח מחדש.');
+      try { await Bridge.call('updateInstall'); }
+      catch (e) { busy(false); toast(e.message === 'bad-file' ? 'הקובץ שירד לא תקין, ולכן לא התקנתי אותו. אפשר לנסות שוב.' : 'לא הצלחתי להוריד את העדכון. כדאי לבדוק שיש אינטרנט ולנסות שוב.'); }
+    });
+    return;
+  }
+  // The program before 1.3 can't install by itself: the new version downloads in the normal browser, and opening the file installs it.
+  let j = null; try { const x = await fetch(new URL('../desk/latest.json', location.href).href + '?t=' + Date.now(), { cache: 'no-store' }); if (x.ok) j = await x.json(); } catch {}
+  if (!j || !/^[\w.-]+\.exe$/.test(j.file || '') || !newer(j.version, r.version)) return;
+  upBar('יש גרסה חדשה של התוכנה. זו ההתקנה האחרונה שצריך לעשות בעצמך: אחריה התוכנה תתעדכן לבד.', 'להורדה והתקנה', () => {
+    window.open(new URL('../desk/' + j.file, location.href).href, '_blank');
+    $('dlgInfo').showModal();
+  });
+}
+
 // Shared with the bulk-add screens (bulk.js).
 // Pictures shown big, one at a time, with arrows between them.
 let pvList = [], pvAt = 0;
@@ -474,5 +534,5 @@ function viewPics(urls, start = 0) { pvList = (urls || []).filter(Boolean); if (
 function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
 window.PD = { viewPics, download, show, toast, busy, ask, esc, errText, recent, NOT_READY, connectAndIndex, async cats() { if (!cats.length) cats = await Portal.categories(); return cats; } };
 start();
-Bridge.call('updateInfo').then(u => { if (u && u.newer) { $('updateBar').classList.remove('off'); $('btnUpdate').onclick = () => Bridge.call('openDownload').catch(() => {}); } }).catch(() => {});
+$('infoOk').onclick = () => $('dlgInfo').close();
 }

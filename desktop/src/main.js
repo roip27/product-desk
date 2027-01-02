@@ -2,13 +2,21 @@
 // The window shows the app; this file is the only part that talks to the store portal.
 'use strict';
 const { app, BrowserWindow, ipcMain, session, safeStorage, shell, Menu, dialog } = require('electron');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 
-// Portal and store addresses are added at build time and are not in the public code.
+// Portal and store addresses are not in the public code. They come from the full installer (config.json next to this file),
+// or, after an update with the general installer, from this computer's own copy (saved the first time, see adoptConfig).
+const USER_DIR = app.getPath('userData');
+const LOCAL_CONFIG = path.join(USER_DIR, 'config.json');
 const CONFIG = (() => {
-  const p = process.env.PD_CONFIG || path.join(__dirname, 'config.json');
-  try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return {}; }
+  for (const p of [process.env.PD_CONFIG, path.join(__dirname, 'config.json'), LOCAL_CONFIG]) {
+    if (!p) continue;
+    try { const c = JSON.parse(fs.readFileSync(p, 'utf8')); if (c && c.mgmt) return c; } catch {}
+  }
+  return {};
 })();
 const MGMT = CONFIG.mgmt || '';
 const MGMT_ORIGIN = MGMT ? new URL(MGMT).origin : '';
@@ -19,8 +27,36 @@ const WEB_URL = process.env.PD_WEB_URL || 'https://roip27.github.io/product-desk
 const WEB_ORIGIN = new URL(WEB_URL).origin;
 const WEB_PATH = new URL(WEB_URL).pathname;
 const fromApp = u => { try { const x = new URL(u); if (x.protocol === 'file:') return decodeURIComponent(x.pathname).replace(/\\/g, '/').includes('/web/'); return x.origin === WEB_ORIGIN && x.pathname.startsWith(WEB_PATH); } catch { return false; } };
-const BRAND_DIR = path.join(__dirname, 'brand');
-const brandFile = n => { const f = path.join(BRAND_DIR, n); return fs.existsSync(f) ? f : null; };
+// The store's logo and icon: inside the full installer, or this computer's own copy.
+const BRAND_DIRS = [path.join(__dirname, 'brand'), path.join(USER_DIR, 'brand')];
+const brandFile = n => { for (const d of BRAND_DIRS) { const f = path.join(d, n); if (fs.existsSync(f)) return f; } return null; };
+// Updates of the installed part: a small file next to the screens says which version is the newest.
+const UPDATE_BASE = new URL('../desk/', WEB_URL).href;
+const newerThan = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
+// A Windows icon file holding one PNG picture (Windows Vista and later read these).
+function icoFromPng(png) {
+  const h = Buffer.alloc(22); h.writeUInt16LE(0, 0); h.writeUInt16LE(1, 2); h.writeUInt16LE(1, 4);
+  h[6] = 0; h[7] = 0; h[8] = 0; h[9] = 0; h.writeUInt16LE(1, 10); h.writeUInt16LE(32, 12); h.writeUInt32LE(png.length, 14); h.writeUInt32LE(22, 18);
+  return Buffer.concat([h, png]);
+}
+// Keeps the store's icon as a Windows icon file on this computer, so shortcuts show it after updates too.
+function ensureIcon() {
+  try {
+    const ico = path.join(USER_DIR, 'brand', 'icon.ico');
+    if (fs.existsSync(ico)) return ico;
+    const png = brandFile('icon.png'); if (!png) return null;
+    fs.mkdirSync(path.dirname(ico), { recursive: true });
+    fs.writeFileSync(ico, icoFromPng(fs.readFileSync(png)));
+    return ico;
+  } catch { return null; }
+}
+// Points the desktop and start menu shortcuts at the store's icon (only shortcuts that already exist).
+function fixShortcuts() {
+  const ico = ensureIcon(); if (!ico || process.platform !== 'win32') return;
+  const name = 'ניהול מוצרים.lnk';
+  const links = [path.join(app.getPath('desktop'), name), path.join(process.env.APPDATA || '', 'Microsoft', 'Windows', 'Start Menu', 'Programs', name)];
+  for (const l of links) { try { if (fs.existsSync(l)) shell.writeShortcutLink(l, 'update', { target: process.execPath, icon: ico, iconIndex: 0 }); } catch {} }
+}
 const DOWNLOAD_URL = 'https://github.com/roip27/product-desk/releases/latest/download/ProductDesk-Setup.exe';
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -111,7 +147,50 @@ async function deleteViaPortal(id) {
 
 const handlers = {
   async config() { return { mgmt: MGMT, portal: CONFIG.portal || (MGMT_ORIGIN + '/'), site: CONFIG.site || '', shopName: CONFIG.shopName || '' }; },
-  async ping() { return { version: app.getVersion(), hasCreds: !!readCreds()?.gateUser, configured: !!MGMT }; },
+  async ping() { const old = !!process.env.PD_PRETEND_OLD; return { version: old ? '1.2.0' : app.getVersion(), hasCreds: !!readCreds()?.gateUser, configured: !!MGMT, ...(old ? {} : { selfUpdate: true }) }; },
+  // After an update with the general installer: the screens hand over this computer's store addresses and logo,
+  // which they kept from the program before. Only when this computer has none yet.
+  async adoptConfig({ config, logo, icon }) {
+    if (MGMT) return { ok: false, reason: 'has-config' };
+    const https = u => { try { const x = new URL(u); return x.protocol === 'https:' || (process.env.PD_TEST && x.protocol === 'http:'); } catch { return false; } };
+    const c = config || {};
+    if (!https(c.mgmt) || !/\/mgmt\/$/.test(new URL(c.mgmt).pathname) || (c.portal && (!https(c.portal) || new URL(c.portal).origin !== new URL(c.mgmt).origin)) || (c.site && !https(c.site))) return { ok: false, reason: 'bad' };
+    const out = { mgmt: c.mgmt, portal: c.portal || (new URL(c.mgmt).origin + '/'), site: c.site || '', shopName: String(c.shopName || '').slice(0, 80) };
+    fs.mkdirSync(path.join(USER_DIR, 'brand'), { recursive: true });
+    fs.writeFileSync(LOCAL_CONFIG, JSON.stringify(out));
+    const png = d => { const m = String(d || '').match(/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/); return m ? Buffer.from(m[1], 'base64') : null; };
+    const l = png(logo), i = png(icon);
+    if (l && l.length < 3e6) fs.writeFileSync(path.join(USER_DIR, 'brand', 'logo.png'), l);
+    if (i && i.length < 3e6) { fs.writeFileSync(path.join(USER_DIR, 'brand', 'icon.png'), i); try { fs.unlinkSync(path.join(USER_DIR, 'brand', 'icon.ico')); } catch {} }
+    if (!process.env.PD_TEST) setTimeout(() => { app.relaunch(); app.exit(0); }, 300);
+    return { ok: true };
+  },
+  // Is there a newer version of this installed part? Read from the small file next to the screens.
+  async updateCheck() {
+    try {
+      const r = await session.defaultSession.fetch(UPDATE_BASE + 'latest.json?t=' + Date.now(), { cache: 'no-store' });
+      if (!r.ok) return { newer: false };
+      const j = await r.json();
+      const ok = typeof j.version === 'string' && /^[\w.-]+\.exe$/.test(j.file || '') && /^[0-9a-f]{64}$/.test(j.sha256 || '');
+      return { newer: ok && newerThan(j.version, app.getVersion()), version: j.version, current: app.getVersion() };
+    } catch { return { newer: false }; }
+  },
+  // Downloads the newer version, checks it is exactly the published file, installs it quietly and starts again.
+  async updateInstall() {
+    const r = await session.defaultSession.fetch(UPDATE_BASE + 'latest.json?t=' + Date.now(), { cache: 'no-store' });
+    const j = await r.json();
+    if (!(typeof j.version === 'string' && /^[\w.-]+\.exe$/.test(j.file || '') && /^[0-9a-f]{64}$/.test(j.sha256 || '')) || !newerThan(j.version, app.getVersion())) throw new Error('no-update');
+    const f = await session.defaultSession.fetch(UPDATE_BASE + j.file, { cache: 'no-store' });
+    if (!f.ok) throw new Error('NO_NET');
+    const buf = Buffer.from(await f.arrayBuffer());
+    if (crypto.createHash('sha256').update(buf).digest('hex') !== j.sha256) throw new Error('bad-file');
+    const exe = path.join(app.getPath('temp'), 'ProductDesk-Update-' + j.version.replace(/[^\w.-]/g, '') + '.exe');
+    fs.writeFileSync(exe, buf);
+    if (process.env.PD_TEST) return { ok: true, test: exe, size: buf.length };
+    spawn(exe, ['/S'], { detached: true, stdio: 'ignore' }).unref();
+    setTimeout(() => app.quit(), 500);
+    return { ok: true };
+  },
   async saveCreds({ creds }) {
     if (!creds?.gateUser || !creds?.gatePass || !creds?.formUser || !creds?.formPass) throw new Error('missing');
     writeCreds({ gateUser: String(creds.gateUser), gatePass: String(creds.gatePass), formUser: String(creds.formUser), formPass: String(creds.formPass) });
@@ -240,6 +319,7 @@ app.whenReady().then(() => {
     cb({ requestHeaders: d.requestHeaders });
   });
   createWindow();
+  fixShortcuts();
   if (process.env.PD_TEST) require(process.env.PD_TEST)(win, handlers);
 });
 

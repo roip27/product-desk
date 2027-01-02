@@ -43,8 +43,12 @@ Section "Install"
   SetOutPath "$INSTDIR"
   File /r "..\dist\win-unpacked\*"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateShortCut "$DESKTOP\${SHORT}.lnk" "$INSTDIR\${APPEXE}" "" "$INSTDIR\${APPEXE}" 0
-  CreateShortCut "$SMPROGRAMS\${SHORT}.lnk" "$INSTDIR\${APPEXE}" "" "$INSTDIR\${APPEXE}" 0
+  ; The store's own icon, kept on this computer by the program, is used for the shortcuts when it is there.
+  StrCpy $0 "$INSTDIR\${APPEXE}"
+  IfFileExists "$APPDATA\Product Desk\brand\icon.ico" 0 +2
+    StrCpy $0 "$APPDATA\Product Desk\brand\icon.ico"
+  CreateShortCut "$DESKTOP\${SHORT}.lnk" "$INSTDIR\${APPEXE}" "" "$0" 0
+  CreateShortCut "$SMPROGRAMS\${SHORT}.lnk" "$INSTDIR\${APPEXE}" "" "$0" 0
   WriteRegStr HKCU "${UNKEY}" "DisplayName" "${SHORT}"
   WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNKEY}" "Publisher" "roip27"
@@ -53,6 +57,9 @@ Section "Install"
   WriteRegStr HKCU "${UNKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD HKCU "${UNKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNKEY}" "NoRepair" 1
+  ; A quiet update (started by the program itself) opens the program again when it is done.
+  IfSilent 0 +2
+    Exec '"$INSTDIR\${APPEXE}"'
 SectionEnd
 
 Section "Uninstall"
