@@ -1,7 +1,10 @@
 'use strict';
-// Edit a whole category: change names, prices, descriptions and add pictures in one table,
-// and act on several products at once (hide, show, move, change price by percent, delete).
-// Nothing changes on the site until the person confirms the before-and-after table,
+// Edit a category in two steps:
+// 1. A list of the category's products with their pictures and details, to choose from.
+//    Quick actions (hide, show, price by percent, move, delete) work on the chosen ones.
+// 2. The chosen products as cards: change pictures (add, replace, delete, main), name, price,
+//    sale price, description, category, shown or hidden, or mark the product for deletion. The SKU is fixed.
+// Nothing changes on the site until the before-and-after list is confirmed,
 // and each product is re-read from the site right before it changes.
 (() => {
 const $ = id => document.getElementById(id);
@@ -10,40 +13,143 @@ const money = v => (v === '' || v == null || !(Number(v) > 0)) ? '—' : (Math.r
 const same = (a, b) => Math.abs(Number(a || 0) - Number(b || 0)) < 0.005;
 const priceOk = v => v === '' || /^\d+(\.\d{1,2})?$/.test(String(v).trim());
 const unfinished = p => !String(p.sku || '').trim() && !(Number(p.price) > 0);
-let C = null; // { cat, rows: [{p (as on site), e (edited), pics: [File], del, sel, open }] }
-let cats = [], running = false, stopAsked = false, activeRow = -1;
+const PIC_FRESH = 6 * 3600e3;
+const picsKnown = p => !!p.at; // the product was read with its pictures
 
-function head(title, sub) { $('tlTitle').textContent = title; $('tlSub').textContent = sub || ''; }
-function bar(next, prev, msg, nextOn = true) {
-  const n = $('tlNext'), p = $('tlPrev');
-  n.classList.toggle('off', !next); p.classList.toggle('off', !prev);
-  if (next) { n.textContent = next.t; n.onclick = next.fn; n.disabled = !nextOn; }
-  if (prev) { p.textContent = prev.t; p.onclick = prev.fn; }
-  $('tlBarMsg').textContent = msg || '';
-}
-const catName = v => (cats.find(c => c.value === v) || {}).text || '';
+let cats = [], cat = '', filter = 'all', q = '', chosen = new Set(), E = [], step = 1, running = false, stopAsked = false, activeCard = -1, loadToken = 0;
 const catValue = t => (cats.find(c => c.text === t) || {}).value || '';
+const inCat = () => Portal.allProducts().filter(p => p.category === cat && !unfinished(p)).sort((a, b) => String(a.name).localeCompare(String(b.name), 'he'));
 
+function head(t, s) { $('ceTitle').textContent = t; $('ceSub').textContent = s || ''; }
+function setBar(html) { $('ceBar').innerHTML = html; }
+
+// ---------------- step 1: the list ----------------
 async function open() {
   if (!Portal.loadIndex().complete && !await PD.connectAndIndex()) { PD.toast(PD.NOT_READY); return; }
   try { cats = await PD.cats(); } catch (e) { PD.toast(PD.errText(e)); return; }
-  if (C && C.rows.some(changed) && await PD.ask(`יש שינויים שלא נשמרו בקטגוריה "${C.cat}". להמשיך מהם?`)) { PD.show('scrTools'); drawTable(); return; }
-  C = null; PD.show('scrTools'); drawPick();
-}
-function drawPick() {
+  if (E.length && E.some(changed) && await PD.ask(`יש שינויים שלא נשמרו ב"${cat}". להמשיך מהם?`)) { PD.show('scrCat'); drawEdit(); return; }
+  E = []; chosen.clear(); step = 1;
   const all = Portal.allProducts();
-  const list = cats.map(c => ({ ...c, n: all.filter(p => p.category === c.text && !unfinished(p)).length }));
-  head('עריכת קטגוריה', 'בוחרים קטגוריה');
-  $('tlBody').innerHTML = `<div class="card"><h3>איזו קטגוריה?</h3>
-    <div class="chips" id="ceCats">${list.map(c => `<button type="button" data-t="${esc(c.text)}">${esc(c.text)} (${c.n})</button>`).join('')}</div>
-    <p class="small muted">בטבלה אפשר לשנות שם, מחיר, מחיר מבצע ותיאור, להוסיף תמונות, ולסמן כמה מוצרים כדי להסתיר, להחזיר לאתר, להעביר קטגוריה, לשנות מחיר באחוזים או למחוק. שום דבר לא משתנה באתר עד שמאשרים.</p></div>`;
-  $('ceCats').querySelectorAll('button').forEach(b => b.onclick = () => start(b.dataset.t));
-  bar(null, null, '');
+  if (!cat || !cats.some(c => c.text === cat)) cat = (cats.find(c => all.some(p => p.category === c.text)) || cats[0] || {}).text || '';
+  PD.show('scrCat'); drawList(); loadPics();
 }
-function start(cat) {
-  const ps = Portal.allProducts().filter(p => p.category === cat && !unfinished(p)).sort((a, b) => String(a.name).localeCompare(String(b.name), 'he'));
-  C = { cat, rows: ps.map(p => ({ p, e: { name: p.name || '', price: p.price || '', sale: Number(p.sale) > 0 ? String(p.sale) : '', desc: p.descText || '', active: !!p.active, cat: p.category }, pics: [], del: false, sel: false, open: false })) };
-  drawTable();
+const noPics = p => picsKnown(p) && !(p.pics || []).length;
+const noDesc = p => !String(p.descText || '').trim();
+function listRows() {
+  const low = q.trim().toLowerCase();
+  return inCat().filter(p => {
+    if (low && !(String(p.name).toLowerCase().includes(low) || String(p.sku).toLowerCase().includes(low))) return false;
+    if (filter === 'on') return p.active;
+    if (filter === 'off') return !p.active;
+    if (filter === 'nopic') return noPics(p);
+    if (filter === 'nodesc') return noDesc(p);
+    return true;
+  });
+}
+function thumbs(p) {
+  const pics = p.pics || [];
+  if (!pics.length && !picsKnown(p)) return '<span class="cethumb main wait" title="טוען תמונות"></span>';
+  if (!pics.length) return '<span class="cenopic">אין תמונות</span>';
+  const more = pics.length > 4 ? `<span class="cemore">+${pics.length - 4}</span>` : '';
+  return `<span class="cethumb main" style="background-image:url('${esc(pics[0])}')"></span>` + pics.slice(1, 4).map(u => `<span class="cethumb" style="background-image:url('${esc(u)}')"></span>`).join('') + more;
+}
+function drawList() {
+  step = 1;
+  const all = inCat(), rows = listRows();
+  const count = k => all.filter(p => k === 'on' ? p.active : k === 'off' ? !p.active : k === 'nopic' ? noPics(p) : k === 'nodesc' ? noDesc(p) : true).length;
+  const allCount = t => Portal.allProducts().filter(x => x.category === t && !unfinished(x)).length;
+  head('עריכת קטגוריה', `${cat} · ${all.length} מוצרים`);
+  const selAll = rows.length && rows.every(p => chosen.has(p.id));
+  $('ceBody').innerHTML = `
+    <div class="cecats"><span class="muted small">קטגוריה:</span>${cats.map(c => `<button type="button" data-c="${esc(c.text)}" aria-pressed="${c.text === cat}">${esc(c.text)} <span>${allCount(c.text)}</span></button>`).join('')}</div>
+    <div class="cefilters">
+      <label class="cesearch"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input id="ceQ" placeholder='חיפוש לפי שם או מק"ט' value="${esc(q)}"></label>
+      ${[['all', 'הכל'], ['on', 'מוצגים'], ['off', 'מוסתרים'], ['nopic', 'בלי תמונות'], ['nodesc', 'בלי תיאור']].map(([k, t]) => `<button type="button" class="cechip" data-f="${k}" aria-pressed="${filter === k}">${t} (${count(k)})</button>`).join('')}
+    </div>
+    <div class="celisttable">
+      <div class="celrow head"><span><input type="checkbox" id="ceAll" ${selAll ? 'checked' : ''} aria-label="בחירת הכל"></span><span>תמונות</span><span>מק"ט</span><span>שם</span><span>מחיר</span><span>באתר</span><span>תיאור</span></div>
+      ${rows.length ? rows.map(p => `<div class="celrow${chosen.has(p.id) ? ' on' : ''}" data-id="${p.id}">
+        <span><input type="checkbox" class="cepick" ${chosen.has(p.id) ? 'checked' : ''} aria-label="בחירה"></span>
+        <span class="cestrip">${thumbs(p)}</span>
+        <span class="muted">${esc(p.sku)}</span>
+        <b>${esc(p.name)}</b>
+        <span>${Number(p.sale) > 0 ? `<b class="blue">${money(p.sale)}</b> <s class="muted small">${money(p.price)}</s>` : `<b>${money(p.price)}</b>`}</span>
+        <span>${p.active ? '<span class="tag ok">מוצג</span>' : '<span class="tag skip">מוסתר</span>'}</span>
+        <span class="cedesc1">${noDesc(p) ? '<span class="no">אין תיאור</span>' : esc(String(p.descText).slice(0, 90))}</span>
+      </div>`).join('') : '<div class="celempty">אין מוצרים שמתאימים לחיפוש.</div>'}
+    </div>
+    <p class="small muted" id="cePicNote"></p>`;
+  $('ceBody').querySelectorAll('.cecats button').forEach(b => b.onclick = () => { if (b.dataset.c === cat) return; cat = b.dataset.c; chosen.clear(); q = ''; filter = 'all'; drawList(); loadPics(); });
+  $('ceBody').querySelectorAll('.cechip').forEach(b => b.onclick = () => { filter = b.dataset.f; drawList(); });
+  const qi = $('ceQ'); qi.oninput = () => { q = qi.value; const pos = qi.selectionStart; drawList(); const n = $('ceQ'); n.focus(); n.setSelectionRange(pos, pos); };
+  $('ceAll').onchange = () => { const on = $('ceAll').checked; rows.forEach(p => on ? chosen.add(p.id) : chosen.delete(p.id)); drawList(); };
+  $('ceBody').querySelectorAll('.celrow[data-id]').forEach(el => el.onclick = e => {
+    const id = +el.dataset.id;
+    if (e.target.tagName === 'INPUT') { e.target.checked ? chosen.add(id) : chosen.delete(id); }
+    else { chosen.has(id) ? chosen.delete(id) : chosen.add(id); }
+    drawList();
+  });
+  listBar();
+}
+function listBar() {
+  const n = chosen.size;
+  setBar(n ? `<span class="cecount">${n} נבחרו <button type="button" class="linkbtn" id="ceClear">ביטול הבחירה</button></span>
+    <button type="button" class="btn small" data-q="hide">הסתרה</button>
+    <button type="button" class="btn small" data-q="show">הצגה באתר</button>
+    <span class="cepop"><button type="button" class="btn small" data-pop="popPct">שינוי מחיר ב־% ▾</button>
+      <div class="cepopbox off" id="popPct"><b>שינוי מחיר ב־%</b>
+        <label>בכמה אחוזים<input id="pPct" type="number" step="0.5" placeholder="למשל 10 או ‎-15"></label>
+        <label>מה משנים<select id="pWhat"><option value="price">מחיר רגיל</option><option value="both">רגיל ומבצע</option><option value="sale">מחיר מבצע</option></select></label>
+        <label>עיגול<select id="pRound"><option value="1">לשקל שלם</option><option value="90">לסיום ב־.90</option><option value="0">בלי עיגול</option></select></label>
+        <button type="button" class="btn primary small" data-q="pct">להציג ממה למה</button></div></span>
+    <span class="cepop"><button type="button" class="btn small" data-pop="popMove">העברה לקטגוריה ▾</button>
+      <div class="cepopbox off" id="popMove"><b>להעביר ל…</b>${cats.filter(c => c.text !== cat).map(c => `<button type="button" class="cemovebtn" data-move="${esc(c.text)}">${esc(c.text)}</button>`).join('')}</div></span>
+    <button type="button" class="btn small danger-soft" data-q="del">מחיקה</button>
+    <button type="button" class="btn primary ceprimary" id="ceGoEdit">עריכת ${n === 1 ? 'המוצר' : n + ' המוצרים'} ←</button>`
+    : `<span class="muted">בוחרים מוצרים בלחיצה על השורה, ואז עורכים אותם או בוחרים פעולה.</span>`);
+  if (!n) return;
+  $('ceClear').onclick = () => { chosen.clear(); drawList(); };
+  $('ceGoEdit').onclick = startEdit;
+  $('ceBar').querySelectorAll('[data-pop]').forEach(b => b.onclick = e => {
+    e.stopPropagation(); const box = $(b.dataset.pop); const was = !box.classList.contains('off');
+    $('ceBar').querySelectorAll('.cepopbox').forEach(x => x.classList.add('off')); if (!was) box.classList.remove('off');
+  });
+  $('ceBar').querySelectorAll('.cepopbox').forEach(x => x.onclick = e => e.stopPropagation());
+  $('ceBar').querySelectorAll('[data-q]').forEach(b => b.onclick = () => quick(b.dataset.q));
+  $('ceBar').querySelectorAll('[data-move]').forEach(b => b.onclick = () => quick('move', b.dataset.move));
+}
+document.addEventListener('click', () => { const bar = $('ceBar'); if (bar) bar.querySelectorAll('.cepopbox').forEach(x => x.classList.add('off')); });
+
+// Pictures and live details for the category, read from the portal one product at a time.
+async function loadPics() {
+  const token = ++loadToken;
+  const need = inCat().filter(p => !p.at || Date.now() - p.at > PIC_FRESH);
+  let n = 0;
+  for (const p of need) {
+    if (token !== loadToken || step !== 1) return;
+    const note = $('cePicNote'); if (note) note.textContent = `טוען תמונות ופרטים עדכניים מהאתר: ${n} מתוך ${need.length}…`;
+    try { await Portal.refreshOne(p.id); } catch (e) { if (e.message === 'SESSION' || e.message === 'NO_NET') break; }
+    n++;
+    if (token === loadToken && step === 1) drawList();
+  }
+  const note = $('cePicNote'); if (note && token === loadToken && step === 1) note.textContent = need.length ? 'התמונות והפרטים נקראו עכשיו מהאתר.' : '';
+}
+
+// ---------------- editing model ----------------
+function fresh(p) {
+  const slots = Array.from({ length: 6 }, () => ({ url: '', file: null, preview: '', remove: false }));
+  (p.pics || []).forEach((u, i) => { const n = (p.picSlots && p.picSlots[i]) || i + 1; if (n >= 1 && n <= 6) slots[n - 1].url = u; });
+  return { p, e: { name: p.name || '', price: p.price || '', sale: Number(p.sale) > 0 ? String(p.sale) : '', desc: p.descText || '', active: !!p.active, cat: p.category }, slots, del: false };
+}
+const uploads = r => r.slots.map((x, i) => x.file ? { slot: i + 1, file: x.file } : null).filter(Boolean);
+const removes = r => r.slots.map((x, i) => x.remove && x.url && !x.file ? i + 1 : 0).filter(Boolean);
+function picNote(r) {
+  const u = uploads(r), rm = removes(r), parts = [], nm = n => n === 1 ? 'הראשית' : 'תמונה ' + n;
+  const rep = u.filter(x => r.slots[x.slot - 1].url), add = u.filter(x => !r.slots[x.slot - 1].url);
+  if (add.length) parts.push(add.length === 1 ? 'תמונה חדשה אחת' : `${add.length} תמונות חדשות`);
+  if (rep.length) parts.push('הוחלפו: ' + rep.map(x => nm(x.slot)).join(', '));
+  if (rm.length) parts.push('יימחקו: ' + rm.map(nm).join(', '));
+  return parts.join(' · ');
 }
 function changes(r) {
   const p = r.p, e = r.e, out = [];
@@ -54,7 +160,7 @@ function changes(r) {
   if (e.desc.trim() !== (p.descText || '').trim()) out.push({ label: 'תיאור', from: p.descText || 'ריק', to: e.desc.trim() || 'ריק' });
   if (e.cat !== p.category) out.push({ label: 'קטגוריה', from: p.category, to: e.cat });
   if (e.active !== !!p.active) out.push({ label: 'הצגה באתר', from: p.active ? 'מוצג באתר' : 'מוסתר מהאתר', to: e.active ? 'מוצג באתר' : 'מוסתר מהאתר' });
-  if (r.pics.length) out.push({ label: 'תמונות', to: r.pics.length === 1 ? 'תמונה חדשה אחת' : `${r.pics.length} תמונות חדשות` });
+  const pn = picNote(r); if (pn) out.push({ label: 'תמונות', to: pn });
   return out;
 }
 const changed = r => changes(r).length > 0;
@@ -65,130 +171,169 @@ function problem(r) {
   if (!priceOk(e.price) || !(Number(e.price) > 0)) return 'המחיר צריך להיות מספר';
   if (!priceOk(e.sale)) return 'מחיר המבצע צריך להיות מספר';
   if (e.sale && Number(e.sale) >= Number(e.price)) return 'מחיר המבצע צריך להיות נמוך מהמחיר';
+  if (removes(r).length && !r.slots.some(x => x.file || (x.url && !x.remove))) return 'צריך להשאיר לפחות תמונה אחת';
   return '';
-}
-
-function drawTable() {
-  const rows = C.rows, nSel = rows.filter(r => r.sel).length, nCh = rows.filter(changed).length;
-  head('עריכת קטגוריה', `${C.cat} · ${rows.length} מוצרים${nCh ? ` · ${nCh} עם שינויים` : ''}`);
-  const act = nSel ? `<div class="card ceacts"><b>${nSel} מסומנים:</b>
-      <button type="button" class="btn small" data-a="hide">הסתרה</button>
-      <button type="button" class="btn small" data-a="show">החזרה לאתר</button>
-      <label class="inl">העברה ל<select id="ceMove"><option value="">קטגוריה…</option>${cats.filter(c => c.text !== C.cat).map(c => `<option>${esc(c.text)}</option>`).join('')}</select></label>
-      <span class="inl">מחיר <input id="cePct" type="number" step="0.5" placeholder="%" style="width:70px"><select id="ceWhat"><option value="price">רגיל</option><option value="both">רגיל ומבצע</option><option value="sale">מבצע</option></select><select id="ceRound"><option value="1">שקל שלם</option><option value="90">סיום ב־.90</option><option value="0">בלי עיגול</option></select><button type="button" class="btn small" data-a="pct">החלה</button></span>
-      <button type="button" class="btn small danger" data-a="del">מחיקה</button>
-      <button type="button" class="btn small ghost" data-a="none">ביטול הסימון</button></div>`
-    : '<p class="small muted">מסמנים מוצרים בתיבה שבתחילת השורה כדי לפעול על כמה ביחד. גוררים תמונות או zip לשורה, או מצביעים על שורה ולוחצים Ctrl+V. להחלפת תמונה ראשית או מחיקת תמונה לוחצים על שם המוצר.</p>';
-  $('tlBody').innerHTML = act + `<div class="card"><div class="bktable cetable">
-    <div class="bkrow head"><span><input type="checkbox" id="ceAll" aria-label="סימון הכל" ${nSel === rows.length && rows.length ? 'checked' : ''}></span><span>מק"ט</span><span>שם</span><span>מחיר</span><span>מבצע</span><span>באתר</span><span>תמונות</span><span></span></div>
-    ${rows.map((r, i) => rowHtml(r, i)).join('')}</div></div>`;
-  wire();
-  bar({ t: nCh ? `להציג ממה למה: ${nCh} מוצרים` : 'אין עדיין שינויים', fn: drawReview }, { t: 'קטגוריה אחרת', fn: async () => { if (!nCh || await PD.ask('השינויים שלא נשמרו יימחקו. לעבור לקטגוריה אחרת?')) { C = null; drawPick(); } } }, '', nCh > 0);
-}
-function rowHtml(r, i) {
-  const e = r.e, ch = changed(r), bad = problem(r);
-  const moved = e.cat !== C.cat ? `<span class="tag blue">יעבור ל${esc(e.cat)}</span>` : '';
-  return `<div class="bkrow cerow${r.del ? ' gone' : ch ? ' chg' : ''}${bad ? ' warn' : ''}" data-i="${i}">
-    <span><input type="checkbox" class="cesel" ${r.sel ? 'checked' : ''} aria-label="סימון"></span>
-    <b>${esc(r.p.sku)}</b>
-    <span><input class="cein" data-f="name" value="${esc(e.name)}" ${r.del ? 'disabled' : ''}><button type="button" class="linkbtn" data-o="1">${r.open ? 'סגירת התיאור' : 'תיאור'}</button> <button type="button" class="linkbtn" data-open="1">פתיחת המוצר</button></span>
-    <span><input class="cein num" data-f="price" inputmode="decimal" value="${esc(e.price)}" ${r.del ? 'disabled' : ''}></span>
-    <span><input class="cein num" data-f="sale" inputmode="decimal" value="${esc(e.sale)}" placeholder="—" ${r.del ? 'disabled' : ''}></span>
-    <span>${r.del ? '<span class="tag bad">יימחק</span>' : e.active ? '<span class="tag ok">מוצג</span>' : '<span class="tag skip">מוסתר</span>'} ${moved}</span>
-    <span class="cepics">${r.pics.length ? `<span class="tag blue">+${r.pics.length}</span> <button type="button" class="linkbtn" data-clr="1">ביטול</button>` : '<span class="muted small">גוררים לכאן</span>'}</span>
-    <span class="small">${bad ? `<span class="no">${esc(bad)}</span>` : ch ? `<button type="button" class="linkbtn" data-undo="1">ביטול השינויים</button>` : ''}</span>
-    ${r.open ? `<textarea class="cein cedesc" data-f="desc" rows="4" ${r.del ? 'disabled' : ''}>${esc(e.desc)}</textarea>` : ''}
-  </div>`;
-}
-function wire() {
-  const body = $('tlBody');
-  const rowOf = el => C.rows[+el.closest('.cerow').dataset.i];
-  body.querySelectorAll('.cesel').forEach(b => b.onchange = () => { rowOf(b).sel = b.checked; drawTable(); });
-  const all = $('ceAll'); if (all) all.onchange = () => { C.rows.forEach(r => r.sel = all.checked); drawTable(); };
-  body.querySelectorAll('.cein').forEach(inp => {
-    inp.oninput = () => { rowOf(inp).e[inp.dataset.f] = inp.value; };
-    inp.onchange = () => { const r = rowOf(inp); r.e[inp.dataset.f] = inp.value.trim(); refreshRow(r); };
-  });
-  body.querySelectorAll('[data-o]').forEach(b => b.onclick = () => { const r = rowOf(b); r.open = !r.open; drawTable(); });
-  body.querySelectorAll('[data-undo]').forEach(b => b.onclick = () => { const r = rowOf(b); const p = r.p; r.e = { name: p.name || '', price: p.price || '', sale: Number(p.sale) > 0 ? String(p.sale) : '', desc: p.descText || '', active: !!p.active, cat: p.category }; r.pics = []; r.del = false; drawTable(); });
-  body.querySelectorAll('[data-clr]').forEach(b => b.onclick = () => { rowOf(b).pics = []; drawTable(); });
-  body.querySelectorAll('[data-open]').forEach(b => b.onclick = async () => {
-    const r = rowOf(b);
-    if (changed(r) && !await PD.ask('לשורה הזאת יש שינויים שלא נשמרו. הם יישארו כאן, ואפשר לחזור אליהם דרך "עריכת קטגוריה". לפתוח את המוצר?')) return;
-    PD.show('scrHome'); $('sku').value = r.p.sku; $('skuForm').requestSubmit();
-  });
-  body.querySelectorAll('.cerow').forEach(el => {
-    el.onmouseenter = () => { activeRow = +el.dataset.i; };
-    el.ondragover = e => { e.preventDefault(); e.stopPropagation(); el.classList.add('over'); };
-    el.ondragleave = () => el.classList.remove('over');
-    el.ondrop = async e => {
-      e.preventDefault(); e.stopPropagation(); el.classList.remove('over');
-      const got = Images.readDrop(e.dataTransfer); const r = C.rows[+el.dataset.i];
-      const d = await Images.fromDrop(got); await addPics(r, d.files);
-      if (d.failed || (!d.files.length && got.urls.length)) PD.toast(Images.DROP_FAIL);
-    };
-  });
-  body.querySelectorAll('.ceacts [data-a]').forEach(b => b.onclick = () => bulk(b.dataset.a));
-  const mv = $('ceMove'); if (mv) mv.onchange = () => { if (!mv.value) return; C.rows.filter(r => r.sel && !r.del).forEach(r => r.e.cat = mv.value); PD.toast(`המוצרים המסומנים יעברו ל"${mv.value}" כשתשמרו.`); drawTable(); };
-}
-function refreshRow(r) {
-  const i = C.rows.indexOf(r); const el = $('tlBody').querySelector(`.cerow[data-i="${i}"]`);
-  if (!el) return drawTable();
-  const focus = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.f : null;
-  const tmp = document.createElement('div'); tmp.innerHTML = rowHtml(r, i); el.replaceWith(tmp.firstElementChild);
-  wire(); updateBar();
-  if (focus) { const n = $('tlBody').querySelector(`.cerow[data-i="${i}"] [data-f="${focus}"]`); if (n) n.focus(); }
-}
-function updateBar() {
-  const nCh = C.rows.filter(changed).length;
-  $('tlSub').textContent = `${C.cat} · ${C.rows.length} מוצרים${nCh ? ` · ${nCh} עם שינויים` : ''}`;
-  $('tlNext').textContent = nCh ? `להציג ממה למה: ${nCh} מוצרים` : 'אין עדיין שינויים'; $('tlNext').disabled = !nCh;
-}
-async function addPics(r, files) {
-  files = [...files].filter(Images.isImg);
-  if (!files.length) return;
-  const room = 6 - r.pics.length; const use = files.slice(0, room);
-  PD.busy(true, 'מקטין תמונות…');
-  for (const f of use) { try { r.pics.push(await Images.shrink(f)); } catch { PD.toast(`לא הצלחתי להשתמש בתמונה ${f.name}`); } }
-  PD.busy(false); drawTable();
-  PD.toast(`${use.length} תמונות יתווספו ל${r.e.name} במקומות הפנויים${files.length > use.length ? `. ${files.length - use.length} לא נכנסו, יש מקום ל־6` : ''}.`);
 }
 function roundP(v, how) {
   if (how === '0') return Math.round(v * 100) / 100;
   if (how === '90') { const w = Math.floor(v); return v - w <= 0.9 ? w + 0.9 : w + 1.9; }
   return Math.round(v);
 }
-async function bulk(a) {
-  const sel = C.rows.filter(r => r.sel);
-  if (a === 'none') { sel.forEach(r => r.sel = false); return drawTable(); }
-  if (a === 'hide' || a === 'show') sel.forEach(r => { if (!r.del) r.e.active = a === 'show'; });
+// Quick actions on the chosen products go straight to the before-and-after list.
+function quick(a, arg) {
+  const list = inCat().filter(p => chosen.has(p.id)).map(fresh);
   if (a === 'pct') {
-    const pct = Number($('cePct').value), what = $('ceWhat').value, how = $('ceRound').value;
+    const pct = Number($('pPct').value), what = $('pWhat').value, how = $('pRound').value;
     if (!pct || !isFinite(pct)) { PD.toast('כדאי לכתוב בכמה אחוזים לשנות, למשל 10 או ‎-15.'); return; }
     if (pct <= -90 || pct > 300) { PD.toast('השינוי גדול מדי. כדאי לבדוק את המספר.'); return; }
     const f = 1 + pct / 100;
-    sel.forEach(r => { if (r.del) return;
+    list.forEach(r => {
       if ((what === 'price' || what === 'both') && Number(r.e.price) > 0) r.e.price = String(roundP(Number(r.e.price) * f, how));
-      if ((what === 'sale' || what === 'both') && Number(r.e.sale) > 0) r.e.sale = String(roundP(Number(r.e.sale) * f, how)); });
+      if ((what === 'sale' || what === 'both') && Number(r.e.sale) > 0) r.e.sale = String(roundP(Number(r.e.sale) * f, how));
+    });
   }
-  if (a === 'del') {
-    if (!await PD.ask(`לסמן ${sel.length} מוצרים למחיקה? הם יימחקו רק אחרי האישור בסוף, ואפשר לבטל עד אז.`)) return;
-    sel.forEach(r => r.del = true);
-  }
-  drawTable();
+  if (a === 'hide' || a === 'show') list.forEach(r => r.e.active = a === 'show');
+  if (a === 'move') list.forEach(r => r.e.cat = arg);
+  if (a === 'del') list.forEach(r => r.del = true);
+  E = list; review('list');
 }
 
-// ---------- review and save ----------
-function drawReview() {
-  const list = C.rows.filter(changed), bad = list.filter(problem);
-  if (bad.length) { PD.toast(`ב־${bad.length} שורות יש בעיה שצריך לתקן קודם. הן מסומנות בצהוב.`); return; }
-  const dels = list.filter(r => r.del).length;
-  head('עריכת קטגוריה', `${C.cat} · ממה למה`);
-  $('tlBody').innerHTML = `<div class="note">עד שלוחצים "שמירה באתר" שום דבר לא משתנה. לפני כל מוצר התוכנה בודקת באתר שהוא לא השתנה בינתיים.${dels ? ` <b>${dels} מוצרים יימחקו לגמרי, ואי אפשר להחזיר אותם.</b>` : ''}</div>
-    <div class="card"><ul class="celist">${list.map(r => `<li class="${r.del ? 'del' : ''}"><b>${esc(r.p.sku)} · ${esc(r.p.name)}</b>${changes(r).map(c => `<div><span class="muted">${esc(c.label)}:</span> ${c.from != null ? `<s>${esc(cut(c.from))}</s> ← ` : ''}<ins>${esc(cut(c.to))}</ins></div>`).join('')}</li>`).join('')}</ul></div>`;
-  bar({ t: `שמירה באתר: ${list.length} מוצרים`, fn: save }, { t: 'חזרה לטבלה', fn: drawTable }, '');
+// ---------------- step 2: edit the chosen products ----------------
+function startEdit() { E = inCat().filter(p => chosen.has(p.id)).map(fresh); drawEdit(); }
+function slotHtml(r, ri, x, i) {
+  const img = x.preview || x.url; if (!img) return '';
+  const main = i === 0;
+  const badges = (main ? '<span class="cebadge main">ראשית</span>' : '') + (x.file ? `<span class="cebadge new">${x.url ? 'מחליפה' : 'חדשה'}</span>` : '');
+  const btns = x.remove ? `<button type="button" class="cepb undo" data-a="keep" title="להשאיר">↺</button>`
+    : (x.file ? `<button type="button" class="cepb" data-a="undo" title="ביטול התמונה החדשה">✕</button>` : `<button type="button" class="cepb rm" data-a="rm" title="מחיקת התמונה">✕</button>`)
+      + (!main && x.file ? `<button type="button" class="cepb star" data-a="main" title="לעשות ראשית">★</button>` : '');
+  return `<div class="ceslot${main ? ' big' : ''}${x.remove ? ' gone' : ''}" data-r="${ri}" data-s="${i}"><div class="ceimg" style="background-image:url('${esc(img)}')" title="לחיצה מחליפה את התמונה">${btns}${badges}</div>${x.remove ? '<span class="small no">תימחק בשמירה</span>' : ''}</div>`;
 }
+function cardHtml(r, ri) {
+  const e = r.e, ch = changes(r), bad = problem(r), p = r.p;
+  const hasRoom = r.slots.some(x => !x.url && !x.file);
+  const field = (label, f, val, cls, was) => `<label class="cefield ${cls}${was ? ' chg' : ''}"><span>${label}</span><input class="cein" data-f="${f}" value="${esc(val)}" ${f !== 'name' ? 'inputmode="decimal"' : ''} ${r.del ? 'disabled' : ''}>${was ? `<small>היה: <s>${esc(was)}</s></small>` : ''}</label>`;
+  return `<section class="cecard${r.del ? ' del' : ''}${bad ? ' bad' : ''}" data-r="${ri}">
+    <div class="cepics">${r.slots.map((x, i) => slotHtml(r, ri, x, i)).join('')}${hasRoom && !r.del ? `<button type="button" class="ceadd" data-r="${ri}"><b>+</b>גוררים, Ctrl+V<br>או לחיצה</button>` : ''}</div>
+    <div class="cemain">
+      <div class="cetop">
+        <span class="cesku" title="המק״ט הוא המפתח של המוצר ולא משתנה"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>מק"ט ${esc(p.sku)}</span>
+        ${ch.length && !r.del ? `<span class="tag blue">${ch.length === 1 ? 'שינוי אחד' : ch.length + ' שינויים'}</span><button type="button" class="linkbtn" data-undoall="1">ביטול השינויים</button>` : ''}
+        ${bad ? `<span class="tag warn">${esc(bad)}</span>` : ''}
+        <span class="sp"></span>
+        ${r.del ? `<span class="tag bad">יימחק בשמירה</span><button type="button" class="btn small" data-undel="1">ביטול המחיקה</button>` : `<button type="button" class="btn small danger-soft" data-del="1">מחיקת המוצר</button>`}
+      </div>
+      <div class="cegrid">
+        ${field('שם המוצר', 'name', e.name, 'wide', e.name.trim() !== (p.name || '') ? p.name : '')}
+        ${field('מחיר (₪)', 'price', e.price, 'num', !same(e.price, p.price) ? money(p.price) : '')}
+        ${field('מחיר מבצע (₪)', 'sale', e.sale, 'num', !same(e.sale, Number(p.sale) > 0 ? p.sale : 0) ? money(p.sale) : '')}
+        <label class="cefield${e.cat !== p.category ? ' chg' : ''}"><span>קטגוריה</span><select class="cein" data-f="cat" ${r.del ? 'disabled' : ''}>${cats.map(c => `<option${c.text === e.cat ? ' selected' : ''}>${esc(c.text)}</option>`).join('')}</select></label>
+        <div class="cefield"><span>באתר</span><button type="button" class="ceswitch${e.active ? ' on' : ''}" data-sw="1" ${r.del ? 'disabled' : ''} role="switch" aria-checked="${e.active}"><i></i>${e.active ? 'מוצג באתר' : 'מוסתר'}</button></div>
+        <label class="cefield full${e.desc.trim() !== (p.descText || '').trim() ? ' chg' : ''}"><span>תיאור</span><textarea class="cein" data-f="desc" rows="3" ${r.del ? 'disabled' : ''}>${esc(e.desc)}</textarea></label>
+      </div>
+    </div>
+  </section>`;
+}
+function drawEdit() {
+  step = 2;
+  head('עריכת קטגוריה', `${cat} · עורכים ${E.length === 1 ? 'מוצר אחד' : E.length + ' מוצרים'}`);
+  $('ceBody').innerHTML = `<div class="note">★ הופך תמונה חדשה לראשית, ✕ מוחק תמונה, לחיצה על תמונה מחליפה אותה, ובמשבצת + גוררים או מדביקים תמונות. המק"ט נעול. שום דבר לא משתנה באתר עד "שמירה".</div>` + E.map(cardHtml).join('');
+  wireEdit(); editBar();
+}
+function editBar() {
+  const n = E.filter(changed).length;
+  setBar(`<button type="button" class="btn" id="ceBack">חזרה לרשימה</button>
+    <span class="muted">${n ? `${n === 1 ? 'מוצר אחד' : n + ' מוצרים'} עם שינויים. לפני השמירה תופיע רשימה של ממה למה.` : 'עוד אין שינויים.'}</span>
+    <button type="button" class="btn primary ceprimary" id="ceSave" ${n ? '' : 'disabled'}>${n ? `שמירה: ${n === 1 ? 'מוצר אחד' : n + ' מוצרים'}` : 'שמירה'}</button>`);
+  $('ceBack').onclick = async () => { if (E.some(changed) && !await PD.ask('השינויים שעשית כאן יימחקו. לחזור לרשימה?')) return; E = []; drawList(); };
+  $('ceSave').onclick = () => review('edit');
+}
+function redrawCard(ri) {
+  const el = $('ceBody').querySelector(`.cecard[data-r="${ri}"]`); if (!el) return drawEdit();
+  const act = document.activeElement, f = act && act.dataset ? act.dataset.f : null;
+  let pos = null; try { pos = act && act.selectionStart; } catch {}
+  const t = document.createElement('div'); t.innerHTML = cardHtml(E[ri], ri); el.replaceWith(t.firstElementChild);
+  wireEdit(); editBar();
+  if (f) { const n = $('ceBody').querySelector(`.cecard[data-r="${ri}"] [data-f="${f}"]`); if (n) { n.focus(); try { if (pos != null) n.setSelectionRange(pos, pos); } catch {} } }
+}
+let pickFor = null;
+function wireEdit() {
+  const body = $('ceBody');
+  const idx = el => +el.closest('.cecard').dataset.r;
+  body.querySelectorAll('.cein').forEach(inp => {
+    inp.oninput = () => { E[idx(inp)].e[inp.dataset.f] = inp.value; };
+    inp.onchange = () => { const ri = idx(inp); E[ri].e[inp.dataset.f] = inp.tagName === 'SELECT' ? inp.value : inp.value.trim(); redrawCard(ri); };
+  });
+  body.querySelectorAll('[data-sw]').forEach(b => b.onclick = () => { const ri = idx(b); E[ri].e.active = !E[ri].e.active; redrawCard(ri); });
+  body.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { const ri = idx(b); E[ri].del = true; redrawCard(ri); });
+  body.querySelectorAll('[data-undel]').forEach(b => b.onclick = () => { const ri = idx(b); E[ri].del = false; redrawCard(ri); });
+  body.querySelectorAll('[data-undoall]').forEach(b => b.onclick = () => { const ri = idx(b); E[ri] = fresh(E[ri].p); redrawCard(ri); });
+  body.querySelectorAll('.ceslot .cepb').forEach(b => b.onclick = async ev => {
+    ev.stopPropagation(); const s = b.closest('.ceslot'), ri = +s.dataset.r, i = +s.dataset.s, r = E[ri], x = r.slots[i];
+    if (b.dataset.a === 'rm') x.remove = true;
+    else if (b.dataset.a === 'keep') x.remove = false;
+    else if (b.dataset.a === 'undo') { x.file = null; x.preview = ''; }
+    else if (b.dataset.a === 'main') {
+      const a0 = r.slots[0];
+      if (a0.url && !a0.file && !a0.remove && !await PD.ask('התמונה הראשית שיש היום באתר תוחלף בתמונה הזאת כשתשמרו. להמשיך?')) return;
+      [a0.file, x.file] = [x.file, a0.file]; [a0.preview, x.preview] = [x.preview, a0.preview]; if (a0.url) a0.remove = false;
+    }
+    redrawCard(ri);
+  });
+  body.querySelectorAll('.ceslot .ceimg').forEach(d => d.onclick = () => { const s = d.closest('.ceslot'); if (E[+s.dataset.r].del) return; pickFor = { ri: +s.dataset.r, slot: +s.dataset.s }; $('ceFiles').multiple = false; $('ceFiles').click(); });
+  body.querySelectorAll('.ceadd').forEach(b => b.onclick = () => { pickFor = { ri: +b.dataset.r, slot: -1 }; $('ceFiles').multiple = true; $('ceFiles').click(); });
+  body.querySelectorAll('.cecard').forEach(el => {
+    el.onmouseenter = () => { activeCard = +el.dataset.r; };
+    el.ondragover = e => { e.preventDefault(); e.stopPropagation(); el.classList.add('over'); };
+    el.ondragleave = e => { if (!el.contains(e.relatedTarget)) el.classList.remove('over'); };
+    el.ondrop = async e => {
+      e.preventDefault(); e.stopPropagation(); el.classList.remove('over');
+      const got = Images.readDrop(e.dataTransfer); const d = await Images.fromDrop(got);
+      await addFiles(+el.dataset.r, d.files, -1);
+      if (d.failed || (!d.files.length && got.urls.length)) PD.toast(Images.DROP_FAIL);
+    };
+  });
+}
+async function addFiles(ri, files, slot) {
+  const r = E[ri]; if (!r || r.del) return;
+  files = [...files].filter(Images.isImg); if (!files.length) return;
+  const targets = slot >= 0 ? [slot] : r.slots.map((x, i) => (!x.url && !x.file) ? i : -1).filter(i => i >= 0);
+  const extra = files.length - targets.length; files = files.slice(0, targets.length);
+  if (!files.length) { PD.toast('כל 6 המקומות לתמונות תפוסים. אפשר למחוק תמונה או ללחוץ על תמונה כדי להחליף אותה.'); return; }
+  PD.busy(true, 'מקטין תמונות…');
+  for (let k = 0; k < files.length; k++) {
+    try { const out = await Images.shrink(files[k]); const x = r.slots[targets[k]]; x.file = out; x.preview = URL.createObjectURL(out); x.remove = false; }
+    catch { PD.toast(`לא הצלחתי להשתמש בתמונה ${files[k].name}`); }
+  }
+  PD.busy(false); redrawCard(ri);
+  if (extra > 0) PD.toast(`יש מקום ל־6 תמונות, אז ${extra} לא נכנסו.`);
+}
+$('ceFiles').onchange = async () => { const f = await Images.expand([...$('ceFiles').files]); $('ceFiles').value = ''; if (pickFor) await addFiles(pickFor.ri, f, pickFor.slot); pickFor = null; };
+document.addEventListener('paste', async e => {
+  if ($('scrCat').classList.contains('off') || step !== 2) return;
+  if (e.target && /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) return;
+  const files = Images.fromPaste(e); if (!files.length) return;
+  e.preventDefault();
+  if (!E[activeCard]) { PD.toast('מצביעים עם העכבר על הכרטיס של המוצר, ואז לוחצים Ctrl+V.'); return; }
+  await addFiles(activeCard, files, -1);
+});
+
+// ---------------- review and save ----------------
 const cut = v => { v = String(v ?? '').trim(); return v.length > 120 ? v.slice(0, 120) + '…' : v; };
+function review(from) {
+  const list = E.filter(changed), bad = list.filter(problem);
+  if (!list.length) { PD.toast('אין שינויים לשמור.'); return; }
+  if (bad.length) { PD.toast(`ב${bad.length === 1 ? 'מוצר אחד' : '־' + bad.length + ' מוצרים'} יש משהו לתקן קודם. הוא מסומן בכרטיס.`); if (from === 'edit') drawEdit(); return; }
+  step = 3;
+  const dels = list.filter(r => r.del).length;
+  head('עריכת קטגוריה', `${cat} · ממה למה`);
+  $('ceBody').innerHTML = `<div class="note">עד שלוחצים "שמירה באתר" שום דבר לא משתנה. לפני כל מוצר התוכנה בודקת באתר שהוא לא השתנה בינתיים.${dels ? ` <b>${dels === 1 ? 'מוצר אחד יימחק' : dels + ' מוצרים יימחקו'} לגמרי, ואי אפשר להחזיר.</b>` : ''}</div>
+    <div class="card"><ul class="celist">${list.map(r => `<li class="${r.del ? 'del' : ''}"><b>${esc(r.p.sku)} · ${esc(r.p.name)}</b>${changes(r).map(c => `<div><span class="muted">${esc(c.label)}:</span> ${c.from != null ? `<s>${esc(cut(c.from))}</s> ← ` : ''}<ins>${esc(cut(c.to))}</ins></div>`).join('')}</li>`).join('')}</ul></div>`;
+  setBar(`<button type="button" class="btn" id="ceRevBack">${from === 'edit' ? 'חזרה לעריכה' : 'חזרה לרשימה'}</button><span class="sp"></span>
+    <button type="button" class="btn primary ceprimary" id="ceGo">שמירה באתר: ${list.length === 1 ? 'מוצר אחד' : list.length + ' מוצרים'}</button>`);
+  $('ceRevBack').onclick = () => { if (from === 'edit') drawEdit(); else { E = []; drawList(); } };
+  $('ceGo').onclick = () => save(list);
+}
 function askTyped(text, word) {
   return new Promise(res => {
     const d = $('dlgType'); $('typeText').textContent = text; $('typeWord').textContent = word; $('typeIn').value = ''; $('typeOk').disabled = true;
@@ -197,23 +342,25 @@ function askTyped(text, word) {
     d.showModal(); $('typeIn').focus();
   });
 }
-async function save() {
-  const list = C.rows.filter(changed), dels = list.filter(r => r.del);
-  if (!await PD.ask(`לשמור באתר את השינויים ב־${list.length} מוצרים? המוצרים יתעדכנו אחד אחרי השני.`)) return;
-  if (dels.length && !await askTyped(`${dels.length} מוצרים יימחקו לגמרי מהאתר, ואי אפשר להחזיר אותם. אם רוצים רק להוריד אותם מהאתר, עדיף לחזור ולבחור הסתרה.`, 'מחיקה')) return;
-  running = true; stopAsked = false;
-  list.forEach(r => { r.st = 'wait'; r.msg = ''; });
+async function save(list) {
+  const dels = list.filter(r => r.del);
+  if (!await PD.ask(`לשמור באתר את השינויים ב${list.length === 1 ? 'מוצר אחד' : '־' + list.length + ' מוצרים'}? המוצרים יתעדכנו אחד אחרי השני.`)) return;
+  if (dels.length && !await askTyped(`${dels.length === 1 ? 'מוצר אחד יימחק' : dels.length + ' מוצרים יימחקו'} לגמרי מהאתר, ואי אפשר להחזיר. אם רוצים רק להוריד מהאתר, עדיף להסתיר.`, 'מחיקה')) return;
+  running = true; stopAsked = false; step = 4;
+  list.forEach(r => { r.st = 'wait'; r.msg = ''; r.labels = changes(r).map(c => c.label).join(', '); });
   const draw = () => {
     const done = list.filter(r => ['done', 'fail', 'moved'].includes(r.st)).length, ok = list.filter(r => r.st === 'done').length;
     const tag = r => ({ wait: '<span class="tag skip">ממתין</span>', work: '<span class="tag blue">מעדכן…</span>', done: `<span class="tag ok">${r.del ? 'נמחק' : 'עודכן'} ✓</span>`, fail: '<span class="tag bad">לא עודכן</span>', moved: '<span class="tag warn">השתנה באתר</span>' }[r.st] || '');
-    head('עריכת קטגוריה', `${C.cat} · שומר באתר`);
-    $('tlBody').innerHTML = `<div class="card"><h3>${running ? `מעדכן ${done} מתוך ${list.length}…` : `הסתיים: עודכנו ${ok} מתוך ${list.length} מוצרים`}</h3>
+    head('עריכת קטגוריה', `${cat} · שומר באתר`);
+    $('ceBody').innerHTML = `<div class="card"><h3>${running ? `מעדכן ${done} מתוך ${list.length}…` : `הסתיים: עודכנו ${ok} מתוך ${list.length}`}</h3>
       <div class="pbar"><div style="width:${Math.round(done / list.length * 100)}%"></div></div>
-      <div class="bktable" style="margin-top:14px">${list.map(r => `<div class="bkrow bkpub"><b>${esc(r.p.sku)}</b><span>${esc(r.e.name || r.p.name)}</span><span class="small muted">${changes(r).map(c => c.label).join(', ')}</span>${tag(r)}<span class="small ${r.st === 'done' ? 'muted' : 'no'}">${esc(r.msg || '')}</span></div>`).join('')}</div></div>`;
-    if (running) bar({ t: 'עצירה', fn: () => { stopAsked = true; $('tlBarMsg').textContent = 'עוצר אחרי המוצר הנוכחי…'; } }, null, 'אפשר להשאיר את החלון פתוח ולחכות.');
+      <div class="bktable" style="margin-top:14px">${list.map(r => `<div class="bkrow bkpub"><b>${esc(r.p.sku)}</b><span>${esc(r.e.name || r.p.name)}</span><span class="small muted">${esc(r.labels)}</span>${tag(r)}<span class="small ${r.st === 'done' ? 'muted' : 'no'}">${esc(r.msg || '')}</span></div>`).join('')}</div></div>`;
+    if (running) { setBar(`<button type="button" class="btn" id="ceStop">עצירה</button><span class="muted" id="ceStopMsg">אפשר להשאיר את החלון פתוח ולחכות.</span>`); $('ceStop').onclick = () => { stopAsked = true; $('ceStopMsg').textContent = 'עוצר אחרי המוצר הנוכחי…'; }; }
     else {
-      const left = list.filter(r => r.st !== 'done');
-      bar({ t: 'סיום', fn: () => { C = null; PD.show('scrHome'); } }, left.length ? { t: `חזרה לטבלה עם ${left.length} שלא עודכנו`, fn: () => { C.rows = C.rows.filter(r => !(r.st === 'done')); C.rows.forEach(r => { r.st = ''; }); drawTable(); } } : null, 'כל השינויים נכנסו גם ל"פעולות אחרונות".');
+      const left = list.filter(r => r.st !== 'done' && !r.del);
+      setBar(`${left.length ? `<button type="button" class="btn" id="ceLeft">לערוך שוב את ${left.length === 1 ? 'המוצר שלא עודכן' : left.length + ' שלא עודכנו'}</button>` : ''}<span class="muted">כל השינויים נכנסו גם ל"פעולות אחרונות".</span><span class="sp"></span><button type="button" class="btn primary ceprimary" id="ceDone">חזרה לרשימה</button>`);
+      if (left.length) $('ceLeft').onclick = () => { E = left.map(r => ({ ...r, st: '', msg: '' })); drawEdit(); };
+      $('ceDone').onclick = () => { E = []; chosen.clear(); drawList(); loadPics(); };
     }
   };
   draw();
@@ -225,10 +372,8 @@ async function save() {
       const p = r.p;
       if (!info || Portal.norm(info.sku) !== Portal.norm(p.sku)) { r.st = 'fail'; r.msg = 'המוצר לא נמצא באתר במספר הזה'; }
       else if (info.name !== p.name || !same(info.price, p.price) || !same(info.sale, p.sale) || info.category !== p.category || !!info.active !== !!p.active) { r.st = 'moved'; r.msg = 'מישהו שינה אותו באתר בינתיים, לא נגעתי בו'; }
-      else if (r.del) {
-        await Portal.deleteProduct(p.id);
-        r.st = 'done'; PD.recent(`${p.name} · נמחק`, '', [{ label: 'המוצר נמחק מהאתר', to: p.name }]);
-      } else {
+      else if (r.del) { await Portal.deleteProduct(p.id); r.st = 'done'; PD.recent(`${p.name} · נמחק`, '', [{ label: 'המוצר נמחק מהאתר', to: p.name }]); }
+      else {
         const e = r.e, f = { sku: p.sku };
         if (e.name.trim() !== p.name) f.name = e.name.trim();
         if (!same(e.price, p.price)) f.price = e.price;
@@ -236,15 +381,13 @@ async function save() {
         if (e.desc.trim() !== (p.descText || '').trim()) f.description = e.desc.trim();
         if (e.cat !== p.category) f.category = catValue(e.cat);
         if (e.active !== !!p.active) f.active = e.active;
-        const before = { ...p };
-        const after = await Portal.editProduct(p.id, f, r.pics.map(file => ({ slot: 0, file })), []);
+        const ch = changes(r);
+        const after = await Portal.editProduct(p.id, f, uploads(r), removes(r));
         const ok = after && (f.name == null || after.name === f.name) && (f.price == null || same(after.price, f.price)) && (f.sale == null || same(after.sale, f.sale))
           && (f.active == null || !!after.active === f.active) && (f.category == null || after.category === e.cat);
         r.st = ok ? 'done' : 'fail'; r.msg = ok ? '' : 'האתר לא שמר את כל השינויים';
-        if (after && after.noRoom) r.msg = `${after.noRoom} תמונות לא נכנסו, אין מקום פנוי`;
-        const ch = changes({ ...r, p: before, e: { name: after?.name || '', price: after?.price || '', sale: Number(after?.sale) > 0 ? String(after.sale) : '', desc: after?.descText || '', active: !!after?.active, cat: after?.category || '' }, pics: r.pics, del: false });
-        if (ch.length) PD.recent(`${after?.name || p.name} · עודכן`, p.sku, ch);
-        if (after) r.p = after;
+        if (after) { const nf = fresh(after); r.p = after; r.slots = nf.slots; if (ok) r.e = nf.e; }
+        PD.recent(`${after?.name || p.name} · עודכן`, p.sku, ch);
       }
     } catch (err) { r.st = 'fail'; r.msg = PD.errText(err); }
     draw();
@@ -253,16 +396,11 @@ async function save() {
   running = false; draw();
 }
 
-// Ctrl+V adds a copied picture to the row the mouse is on.
-document.addEventListener('paste', async e => {
-  if (!C || $('scrTools').classList.contains('off') || !$('tlBody').querySelector('.cetable')) return;
-  if (e.target && /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) return;
-  const files = Images.fromPaste(e); if (!files.length) return;
-  e.preventDefault();
-  const r = C.rows[activeRow]; if (!r) { PD.toast('מצביעים עם העכבר על השורה של המוצר, ואז לוחצים Ctrl+V.'); return; }
-  await addPics(r, files);
-});
-$('tlBack').addEventListener('click', e => { if (running) { stopAsked = true; e.stopImmediatePropagation(); PD.toast('עוצר אחרי המוצר הנוכחי…'); } }, true);
+$('ceTopBack').onclick = async () => {
+  if (running) { stopAsked = true; PD.toast('עוצר אחרי המוצר הנוכחי…'); return; }
+  if (step === 2 && E.some(changed) && !await PD.ask('השינויים שעשית כאן יימחקו. לצאת?')) return;
+  loadToken++; E = []; PD.show('scrHome');
+};
 $('btnCatEdit').onclick = open;
 window.PDCat = { open };
 })();

@@ -202,6 +202,9 @@ const Portal = (() => {
   function loadIndex() { try { return { ...emptyIndex(), ...JSON.parse(localStorage.getItem(idbKey)) }; } catch { return emptyIndex(); } }
   function saveIndex(ix) { ix.count = new Set(Object.values(ix.items).map(i => i.id)).size; try { localStorage.setItem(idbKey, JSON.stringify(ix)); } catch {} }
   function putInfo(ix, id, info) {
+    // A plain read of the product page has no pictures: keep the pictures read earlier, with their time.
+    const old = Object.values(ix.items).find(x => x.id === id);
+    if (info && old && !info.at && old.at && old.pics) { info.pics = old.pics; info.picSlots = old.picSlots; info.at = old.at; }
     for (const k of Object.keys(ix.items)) if (ix.items[k].id === id) delete ix.items[k];
     if (info) {
       ix.items[norm(info.sku || ('#' + id))] = info;
@@ -216,6 +219,7 @@ const Portal = (() => {
   // 'quick' only looks right after the last known product (used before calling a SKU new).
   async function updateIndex(onProgress, mode = 'catchup') {
     if (mode === true) mode = 'full'; if (!mode) mode = 'catchup';
+    const startedAt = Date.now();
     const old = loadIndex();
     const full = mode === 'full';
     const ix = full ? { ...emptyIndex(), startedAt: Date.now() } : old;
@@ -231,11 +235,12 @@ const Portal = (() => {
         try { const { info } = await readProduct(id); putInfo(ix, id, info); }
         catch (e) { if (e.message === 'SESSION' || e.message === 'NO_HELPER' || e.message === 'NO_NET') throw e; }
         done++; onProgress && onProgress(done, Math.max(done, frontier() - start + 1));
-        if (done % 25 === 0 && !keepOld) saveIndex(ix);
+        if (done % 25 === 0 && !keepOld) { const now = loadIndex(); for (const v of Object.values(now.items)) if (v.at && v.at > startedAt) putInfo(ix, v.id, v); saveIndex(ix); }
       }
     };
     await Promise.all([worker(), worker(), worker()]);
-    if (keepOld) { const now = loadIndex(); for (const [k, v] of Object.entries(now.items)) if (v.at && v.at > (ix.startedAt || 0)) putInfo(ix, v.id, v); }
+    // Products read again (with pictures) while this ran are newer than what this run read: keep them.
+    { const now = loadIndex(); for (const v of Object.values(now.items)) if (v.at && v.at > startedAt) putInfo(ix, v.id, v); }
     ix.scannedTo = Math.max(ix.maxKnown || 0, list.max, ix.scannedTo || 0);
     saveIndex(ix);
     ix.complete = ix.count > 0;

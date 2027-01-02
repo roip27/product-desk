@@ -1,8 +1,8 @@
 'use strict';
-window.PD_WEB_VERSION = '1.9.0';
+window.PD_WEB_VERSION = '2.0.0';
 {
 const $ = id => document.getElementById(id);
-const screens = ['scrHelper', 'scrPhone', 'scrSettings', 'scrHome', 'scrForm', 'scrBulk', 'scrTools'];
+const screens = ['scrHelper', 'scrPhone', 'scrSettings', 'scrHome', 'scrForm', 'scrBulk', 'scrTools', 'scrCat'];
 const show = id => screens.forEach(s => $(s).classList.toggle('off', s !== id));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
